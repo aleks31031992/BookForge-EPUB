@@ -23,6 +23,10 @@ install(TARGETS BookForgeEPUB RUNTIME DESTINATION bin)
 if(BUILD_TESTING)
   find_package(Qt6 6.8 REQUIRED COMPONENTS Test)
   qt_add_executable(command_line_test tests/command_line_test.cpp)
-  target_link_libraries(command_line_test PRIVATE Qt6::Test)
+  target_sources(command_line_test PRIVATE
+    src/epub/epub_archive.cpp
+    src/epub/epub_archive.h
+  )
+  target_link_libraries(command_line_test PRIVATE Qt6::Test libzip::zip)
   add_test(NAME command_line_test COMMAND command_line_test)
 endif()
