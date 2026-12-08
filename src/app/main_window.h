@@ -4,8 +4,8 @@
 #include <QString>
 
 class QTreeWidget;
-class QTextBrowser;
 class QLabel;
+class EpubTextBrowser;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -15,7 +15,7 @@ public:
 
 private:
     QTreeWidget *tree_ = nullptr;
-    QTextBrowser *reader_ = nullptr;
+    EpubTextBrowser *reader_ = nullptr;
     QLabel *properties_ = nullptr;
     QString epubPath_;
 };
