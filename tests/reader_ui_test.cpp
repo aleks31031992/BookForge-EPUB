@@ -2,8 +2,13 @@
 #include "../src/epub/epub_archive.h"
 
 #include <QAction>
+#include <QCoreApplication>
+#include <QFileInfo>
 #include <QDockWidget>
 #include <QPlainTextEdit>
+#include <QMenu>
+#include <QSettings>
+#include <QTextCursor>
 #include <QDir>
 #include <QFile>
 #include <QTextBrowser>
@@ -61,6 +66,11 @@ private slots:
             QFAIL("Could not finalize fixture EPUB");
         }
 
+        QCoreApplication::setOrganizationName(QStringLiteral("BookForge"));
+        QCoreApplication::setApplicationName(QStringLiteral("BookForge EPUB UI Test"));
+        QSettings settings;
+        settings.remove(QStringLiteral("recentBooks"));
+
         MainWindow window;
         window.openEpub(path);
         auto *reader = window.findChild<QTextBrowser *>();
@@ -69,11 +79,26 @@ private slots:
         QCOMPARE(window.findChildren<QDockWidget *>().size(), 1);
         QVERIFY(window.findChild<QTreeWidget *>()->topLevelItemCount() == 1);
 
+        auto *recentMenu = window.findChild<QMenu *>(QStringLiteral("recentBooksMenu"));
+        QVERIFY(recentMenu);
+        const auto recentActions = recentMenu->actions();
+        QVERIFY(!recentActions.isEmpty());
+        QCOMPARE(recentActions.first()->data().toString(), QFileInfo(path).absoluteFilePath());
+
         auto *sourceEditor = window.findChild<QPlainTextEdit *>(QStringLiteral("xhtmlSourceEditor"));
         QVERIFY(sourceEditor);
-        sourceEditor->setPlainText(sourceEditor->toPlainText().replace(
-            QStringLiteral("Reader body content."), QStringLiteral("Edited from the application.")));
-        sourceEditor->document()->setModified(true);
+        QCOMPARE(sourceEditor->lineWrapMode(), QPlainTextEdit::WidgetWidth);
+        const int textStart = sourceEditor->toPlainText().indexOf(QStringLiteral("Reader body content."));
+        QVERIFY(textStart >= 0);
+        QTextCursor selection(sourceEditor->document());
+        selection.setPosition(textStart);
+        selection.setPosition(textStart + QStringLiteral("Reader body content.").size(),
+                              QTextCursor::KeepAnchor);
+        sourceEditor->setTextCursor(selection);
+        auto *boldAction = window.findChild<QAction *>(QStringLiteral("formatBoldAction"));
+        QVERIFY(boldAction);
+        boldAction->trigger();
+        QVERIFY(sourceEditor->toPlainText().contains(QStringLiteral("<strong>Reader body content.</strong>")));
         auto *saveAction = window.findChild<QAction *>(QStringLiteral("saveChapterAction"));
         QVERIFY(saveAction);
         QVERIFY(saveAction->isEnabled());
@@ -81,6 +106,7 @@ private slots:
         QCOMPARE(EpubArchive::readResource(path, QStringLiteral("OPS/chapter.xhtml")),
                  sourceEditor->toPlainText().toUtf8());
         QVERIFY(!saveAction->isEnabled());
+        settings.remove(QStringLiteral("recentBooks"));
     }
 };
 

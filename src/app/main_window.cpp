@@ -3,10 +3,13 @@
 #include "../epub/epub_archive.h"
 
 #include <QAction>
+#include <QDir>
 #include <QCloseEvent>
 #include <QFontDatabase>
 #include <QPlainTextEdit>
 #include <QSignalBlocker>
+#include <QSettings>
+#include <QSyntaxHighlighter>
 #include <QTabWidget>
 #include <QDesktopServices>
 #include <QDockWidget>
@@ -16,16 +19,21 @@
 #include <QImage>
 #include <QLineEdit>
 #include <QKeySequence>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QStatusBar>
 #include <QTextBrowser>
+#include <QTextCharFormat>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QToolBar>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QXmlStreamReader>
+#include <QTextOption>
+#include <QColor>
+#include <QRegularExpression>
 
 #include <algorithm>
 #include <exception>
@@ -75,6 +83,44 @@ void validateXhtml(const QByteArray &contents) {
 }
 
 }
+
+class XhtmlHighlighter final : public QSyntaxHighlighter {
+public:
+    explicit XhtmlHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {
+        tagFormat_.setForeground(QColor(QStringLiteral("#2457a6")));
+        tagFormat_.setFontWeight(QFont::Bold);
+        attributeFormat_.setForeground(QColor(QStringLiteral("#8b3fa8")));
+        valueFormat_.setForeground(QColor(QStringLiteral("#237a57")));
+        commentFormat_.setForeground(QColor(QStringLiteral("#718096")));
+        entityFormat_.setForeground(QColor(QStringLiteral("#b05a00")));
+        commentFormat_.setFontItalic(true);
+    }
+
+protected:
+    void highlightBlock(const QString &text) override {
+        apply(text, QRegularExpression(QStringLiteral("</?[A-Za-z][^>]*>")), tagFormat_);
+        apply(text, QRegularExpression(QStringLiteral("\\b[A-Za-z_:][\\w:.-]*(?=\\s*=)")), attributeFormat_);
+        apply(text, QRegularExpression(QStringLiteral("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'")), valueFormat_);
+        apply(text, QRegularExpression(QStringLiteral("<!--.*-->")), commentFormat_);
+        apply(text, QRegularExpression(QStringLiteral("&(?:#\\d+|#x[0-9A-Fa-f]+|[A-Za-z][\\w.-]*);")), entityFormat_);
+    }
+
+private:
+    void apply(const QString &text, const QRegularExpression &expression,
+               const QTextCharFormat &format) {
+        auto matches = expression.globalMatch(text);
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            setFormat(match.capturedStart(), match.capturedLength(), format);
+        }
+    }
+
+    QTextCharFormat tagFormat_;
+    QTextCharFormat attributeFormat_;
+    QTextCharFormat valueFormat_;
+    QTextCharFormat commentFormat_;
+    QTextCharFormat entityFormat_;
+};
 
 class EpubTextBrowser final : public QTextBrowser {
 public:
@@ -129,6 +175,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
             this, tr("Открыть EPUB"), {}, tr("Книги EPUB (*.epub);;Все файлы (*)"));
         if (!path.isEmpty()) openEpub(path);
     });
+    recentMenu_ = fileMenu->addMenu(tr("Недавние книги"));
+    recentMenu_->setObjectName(QStringLiteral("recentBooksMenu"));
+    rebuildRecentMenu();
     saveAction_ = fileMenu->addAction(tr("Сохранить главу"));
     saveAction_->setObjectName(QStringLiteral("saveChapterAction"));
     saveAction_->setShortcut(QKeySequence::Save);
@@ -161,10 +210,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     sourceEditor_ = new QPlainTextEdit(contentTabs_);
     sourceEditor_->setObjectName(QStringLiteral("xhtmlSourceEditor"));
     sourceEditor_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    sourceEditor_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    sourceEditor_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    sourceEditor_->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     contentTabs_->addTab(sourceEditor_, tr("Исходный XHTML"));
     setCentralWidget(contentTabs_);
     resizeDocks({navigationDock_}, {255}, Qt::Horizontal);
+    new XhtmlHighlighter(sourceEditor_->document());
     connect(sourceEditor_->document(), &QTextDocument::modificationChanged, this, [this](bool modified) {
         saveAction_->setEnabled(modified && !currentArchivePath_.isEmpty());
         contentTabs_->setTabText(1, modified ? tr("Исходный XHTML *") : tr("Исходный XHTML"));
@@ -236,6 +287,48 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     selectAllAction->setShortcut(QKeySequence::SelectAll);
     connect(selectAllAction, &QAction::triggered, sourceEditor_, &QPlainTextEdit::selectAll);
 
+    editMenu->addSeparator();
+    auto *boldAction = editMenu->addAction(tr("Полужирный"));
+    boldAction->setObjectName(QStringLiteral("formatBoldAction"));
+    boldAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_B));
+    connect(boldAction, &QAction::triggered, this, [this] { wrapSelection("<strong>", "</strong>"); });
+    auto *italicAction = editMenu->addAction(tr("Курсив"));
+    italicAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_I));
+    connect(italicAction, &QAction::triggered, this, [this] { wrapSelection("<em>", "</em>"); });
+    auto *underlineAction = editMenu->addAction(tr("Подчёркнутый"));
+    underlineAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_U));
+    connect(underlineAction, &QAction::triggered, this, [this] { wrapSelection("<u>", "</u>"); });
+
+    auto *paragraphAction = editMenu->addAction(tr("Абзац"));
+    connect(paragraphAction, &QAction::triggered, this, [this] { wrapSelection("<p>", "</p>"); });
+    auto *heading1Action = editMenu->addAction(tr("Заголовок 1"));
+    connect(heading1Action, &QAction::triggered, this, [this] { wrapSelection("<h1>", "</h1>"); });
+    auto *heading2Action = editMenu->addAction(tr("Заголовок 2"));
+    connect(heading2Action, &QAction::triggered, this, [this] { wrapSelection("<h2>", "</h2>"); });
+    auto *heading3Action = editMenu->addAction(tr("Заголовок 3"));
+    connect(heading3Action, &QAction::triggered, this, [this] { wrapSelection("<h3>", "</h3>"); });
+    auto *quoteAction = editMenu->addAction(tr("Цитата"));
+    connect(quoteAction, &QAction::triggered, this, [this] { wrapSelection("<blockquote>", "</blockquote>"); });
+    auto *unorderedListAction = editMenu->addAction(tr("Маркированный список"));
+    connect(unorderedListAction, &QAction::triggered, this, [this] {
+        wrapSelection("<ul>\n<li>", "</li>\n</ul>");
+    });
+    auto *orderedListAction = editMenu->addAction(tr("Нумерованный список"));
+    connect(orderedListAction, &QAction::triggered, this, [this] {
+        wrapSelection("<ol>\n<li>", "</li>\n</ol>");
+    });
+    auto *linkAction = editMenu->addAction(tr("Вставить ссылку…"));
+    connect(linkAction, &QAction::triggered, this, [this] { insertLink(); });
+    auto *imageAction = editMenu->addAction(tr("Вставить изображение из книги…"));
+    connect(imageAction, &QAction::triggered, this, [this] { insertImage(); });
+    auto *ruleAction = editMenu->addAction(tr("Горизонтальная линия"));
+    connect(ruleAction, &QAction::triggered, this, [this] {
+        QTextCursor cursor = sourceEditor_->textCursor();
+        cursor.insertText(QStringLiteral("<hr />"));
+        sourceEditor_->setTextCursor(cursor);
+        sourceEditor_->setFocus();
+    });
+
     auto *toolbar = addToolBar(tr("Книга"));
     toolbar->setMovable(false);
     toolbar->addAction(openAction);
@@ -249,6 +342,22 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     toolbar->addAction(zoomOutAction);
     toolbar->addAction(zoomInAction);
     toolbar->addAction(findAction);
+
+    auto *formatToolbar = addToolBar(tr("Разметка"));
+    formatToolbar->setMovable(false);
+    formatToolbar->addAction(boldAction);
+    formatToolbar->addAction(italicAction);
+    formatToolbar->addAction(underlineAction);
+    formatToolbar->addSeparator();
+    formatToolbar->addAction(paragraphAction);
+    formatToolbar->addAction(heading1Action);
+    formatToolbar->addAction(heading2Action);
+    formatToolbar->addAction(heading3Action);
+    formatToolbar->addSeparator();
+    formatToolbar->addAction(unorderedListAction);
+    formatToolbar->addAction(orderedListAction);
+    formatToolbar->addAction(linkAction);
+    formatToolbar->addAction(imageAction);
 
     connect(tree_, &QTreeWidget::currentItemChanged, this,
             [this](QTreeWidgetItem *current, QTreeWidgetItem *previous) {
@@ -285,6 +394,83 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
             QDesktopServices::openUrl(url);
         }
     });
+}
+
+void MainWindow::rebuildRecentMenu() {
+    if (!recentMenu_) return;
+    recentMenu_->clear();
+    QSettings settings;
+    QStringList recent = settings.value(QStringLiteral("recentBooks")).toStringList();
+    recent.removeDuplicates();
+    for (const QString &path : recent) {
+        auto *action = recentMenu_->addAction(QFileInfo(path).fileName());
+        action->setObjectName(QStringLiteral("recentBookAction"));
+        action->setData(path);
+        action->setToolTip(path);
+        connect(action, &QAction::triggered, this, [this, path] { openEpub(path); });
+    }
+    if (recent.isEmpty()) {
+        auto *empty = recentMenu_->addAction(tr("Список пуст"));
+        empty->setEnabled(false);
+    }
+    recentMenu_->addSeparator();
+    auto *clearAction = recentMenu_->addAction(tr("Очистить список"));
+    connect(clearAction, &QAction::triggered, this, [this] {
+        QSettings settings;
+        settings.remove(QStringLiteral("recentBooks"));
+        rebuildRecentMenu();
+    });
+}
+
+void MainWindow::wrapSelection(const QString &openingTag, const QString &closingTag) {
+    QTextCursor cursor = sourceEditor_->textCursor();
+    const int start = cursor.selectionStart();
+    if (cursor.hasSelection()) {
+        QString selected = cursor.selectedText();
+        selected.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+        cursor.insertText(openingTag + selected + closingTag);
+        cursor.setPosition(start);
+    } else {
+        cursor.insertText(openingTag + closingTag);
+        cursor.setPosition(start + openingTag.size());
+    }
+    sourceEditor_->setTextCursor(cursor);
+    sourceEditor_->setFocus();
+}
+
+void MainWindow::insertLink() {
+    bool accepted = false;
+    const QString target = QInputDialog::getText(
+        this, tr("Вставить ссылку"), tr("Адрес или якорь:"), QLineEdit::Normal,
+        QStringLiteral("https://"), &accepted).trimmed();
+    if (!accepted || target.isEmpty()) return;
+    const QString safeTarget = QUrl(target).toString(QUrl::FullyEncoded).toHtmlEscaped();
+    wrapSelection(QStringLiteral("<a href=\\"") + safeTarget + QStringLiteral("\\">"),
+                  QStringLiteral("</a>"));
+}
+
+void MainWindow::insertImage() {
+    if (currentArchivePath_.isEmpty() || imageArchivePaths_.isEmpty()) {
+        QMessageBox::information(this, tr("Вставить изображение"),
+                                 tr("В этой книге не найдено изображений для вставки."));
+        return;
+    }
+    bool accepted = false;
+    const QString archiveImage = QInputDialog::getItem(
+        this, tr("Вставить изображение"), tr("Изображение из книги:"),
+        imageArchivePaths_, 0, false, &accepted);
+    if (!accepted || archiveImage.isEmpty()) return;
+
+    const QString chapterDirectory = QFileInfo(currentArchivePath_).path();
+    const QString relativePath = QDir(chapterDirectory).relativeFilePath(archiveImage);
+    QTextCursor cursor = sourceEditor_->textCursor();
+    const QString alt = cursor.hasSelection()
+                            ? cursor.selectedText().toHtmlEscaped()
+                            : QFileInfo(archiveImage).completeBaseName().toHtmlEscaped();
+    cursor.insertText(QStringLiteral("<img src=\\"") + relativePath.toHtmlEscaped() +
+                      QStringLiteral("\\" alt=\\"") + alt + QStringLiteral("\\" />"));
+    sourceEditor_->setTextCursor(cursor);
+    sourceEditor_->setFocus();
 }
 
 void MainWindow::selectChapter(int offset) {
@@ -370,7 +556,18 @@ void MainWindow::openEpub(const QString &path) {
     try {
         const EpubBook book = EpubArchive::inspect(path);
         if (!confirmSaveChanges()) return;
-        epubPath_ = path;
+        epubPath_ = QFileInfo(path).absoluteFilePath();
+        QStringList recent = QSettings().value(QStringLiteral("recentBooks")).toStringList();
+        recent.removeAll(epubPath_);
+        recent.prepend(epubPath_);
+        while (recent.size() > 10) recent.removeLast();
+        QSettings().setValue(QStringLiteral("recentBooks"), recent);
+        rebuildRecentMenu();
+        imageArchivePaths_.clear();
+        for (const EpubResource &resource : book.resources) {
+            if (resource.mediaType.startsWith(QStringLiteral("image/")))
+                imageArchivePaths_.push_back(resource.archivePath);
+        }
         currentArchivePath_.clear();
         tree_->clear();
         chapters_.clear();
@@ -388,7 +585,7 @@ void MainWindow::openEpub(const QString &path) {
                                          [&id](const EpubResource &item) { return item.id == id; });
             if (it == book.resources.cend()) continue;
             auto *chapter = new QTreeWidgetItem(tree_);
-            chapter->setText(0, chapterHeading(path, *it));
+            chapter->setText(0, chapterHeading(epubPath_, *it));
             chapter->setToolTip(0, it->href);
             chapter->setData(0, Qt::UserRole, it->archivePath);
             chapters_.push_back(chapter);
