@@ -27,7 +27,7 @@ The stack was selected for GPL-3.0 compatibility: Qt is available under GPLv3, a
 
 ## Build
 
-Requirements: CMake 3.25+, a C++20 compiler, Qt 6.8+ (the current Qt 6.12 LTS line is recommended), and libzip 1.10+ with pkg-config.
+Requirements: CMake 3.25+, a C++20 compiler, Qt 6.8+ (the current Qt 6.12 LTS line is recommended), and libzip 1.10+ with its CMake package config.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
