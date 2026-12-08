@@ -7,6 +7,7 @@
 struct EpubResource {
     QString id;
     QString href;
+    QString archivePath;
     QString mediaType;
     bool inSpine = false;
 };
@@ -22,5 +23,5 @@ struct EpubBook {
 class EpubArchive {
 public:
     static EpubBook inspect(const QString &filePath);
+    static QByteArray readResource(const QString &filePath, const QString &archivePath);
 };
-
