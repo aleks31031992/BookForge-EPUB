@@ -1,6 +1,8 @@
 #include "../src/app/main_window.h"
 
+#include <QAction>
 #include <QDockWidget>
+#include <QPlainTextEdit>
 #include <QDir>
 #include <QFile>
 #include <QTextBrowser>
@@ -65,6 +67,18 @@ private slots:
         QVERIFY(reader->toPlainText().contains(QStringLiteral("Reader body content.")));
         QCOMPARE(window.findChildren<QDockWidget *>().size(), 1);
         QVERIFY(window.findChild<QTreeWidget *>()->topLevelItemCount() == 1);
+
+        auto *sourceEditor = window.findChild<QPlainTextEdit *>(QStringLiteral("xhtmlSourceEditor"));
+        QVERIFY(sourceEditor);
+        sourceEditor->setPlainText(sourceEditor->toPlainText().replace(
+            QStringLiteral("Reader body content."), QStringLiteral("Edited from the application.")));
+        auto *saveAction = window.findChild<QAction *>(QStringLiteral("saveChapterAction"));
+        QVERIFY(saveAction);
+        QVERIFY(saveAction->isEnabled());
+        saveAction->trigger();
+        QCOMPARE(EpubArchive::readResource(path, QStringLiteral("OPS/chapter.xhtml")),
+                 sourceEditor->toPlainText().toUtf8());
+        QVERIFY(!saveAction->isEnabled());
     }
 };
 

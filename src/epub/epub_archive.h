@@ -25,4 +25,6 @@ class EpubArchive {
 public:
     static EpubBook inspect(const QString &filePath);
     static QByteArray readResource(const QString &filePath, const QString &archivePath);
+    static void writeResource(const QString &filePath, const QString &archivePath,
+                              const QByteArray &contents);
 };

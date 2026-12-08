@@ -96,6 +96,14 @@ private slots:
         QCOMPARE(book.creator, QStringLiteral("Author"));
         QCOMPARE(book.readingOrder, QStringList{QStringLiteral("chapter")});
         QCOMPARE(EpubArchive::readResource(unicodePath, book.resources.first().archivePath), chapter);
+        const QByteArray editedChapter(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Edited chapter</p>"
+            "</body></html>");
+        EpubArchive::writeResource(unicodePath, book.resources.first().archivePath, editedChapter);
+        QCOMPARE(EpubArchive::readResource(unicodePath, book.resources.first().archivePath),
+                 editedChapter);
+        QCOMPARE(EpubArchive::inspect(unicodePath).title, QStringLiteral("Test book"));
     }
 };
 

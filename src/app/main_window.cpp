@@ -3,6 +3,11 @@
 #include "../epub/epub_archive.h"
 
 #include <QAction>
+#include <QCloseEvent>
+#include <QFontDatabase>
+#include <QPlainTextEdit>
+#include <QSignalBlocker>
+#include <QTabWidget>
 #include <QDesktopServices>
 #include <QDockWidget>
 #include <QFileDialog>
@@ -47,6 +52,28 @@ QString chapterHeading(const QString &epubPath, const EpubResource &resource) {
     }
     return QFileInfo(resource.href.section('#', 0, 0).section('?', 0, 0)).completeBaseName();
 }
+void validateXhtml(const QByteArray &contents) {
+    QXmlStreamReader xml(contents);
+    bool hasHtmlRoot = false;
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.isStartElement()) {
+            hasHtmlRoot = xml.name().toString().compare(QStringLiteral("html"), Qt::CaseInsensitive) == 0;
+            break;
+        }
+    }
+    if (!hasHtmlRoot)
+        throw std::runtime_error("The chapter does not have an XHTML html root element");
+    while (!xml.atEnd()) xml.readNext();
+    if (xml.hasError()) {
+        const QString message = QStringLiteral("Invalid XHTML at line %1, column %2: %3")
+                                    .arg(xml.lineNumber())
+                                    .arg(xml.columnNumber())
+                                    .arg(xml.errorString());
+        throw std::runtime_error(message.toUtf8().constData());
+    }
+}
+
 }
 
 class EpubTextBrowser final : public QTextBrowser {
@@ -102,6 +129,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
             this, tr("Открыть EPUB"), {}, tr("Книги EPUB (*.epub);;Все файлы (*)"));
         if (!path.isEmpty()) openEpub(path);
     });
+    saveAction_ = fileMenu->addAction(tr("Сохранить главу"));
+    saveAction_->setObjectName(QStringLiteral("saveChapterAction"));
+    saveAction_->setShortcut(QKeySequence::Save);
+    saveAction_->setEnabled(false);
+    connect(saveAction_, &QAction::triggered, this, [this] { saveCurrentChapter(); });
+
     auto *infoAction = fileMenu->addAction(tr("Сведения о книге"));
     connect(infoAction, &QAction::triggered, this, [this] {
         if (!bookInfo_.isEmpty())
@@ -122,9 +155,20 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     addDockWidget(Qt::LeftDockWidgetArea, navigationDock_);
     viewMenu->addAction(navigationDock_->toggleViewAction());
 
-    reader_ = new EpubTextBrowser(this);
-    setCentralWidget(reader_);
+    contentTabs_ = new QTabWidget(this);
+    reader_ = new EpubTextBrowser(contentTabs_);
+    contentTabs_->addTab(reader_, tr("Предпросмотр"));
+    sourceEditor_ = new QPlainTextEdit(contentTabs_);
+    sourceEditor_->setObjectName(QStringLiteral("xhtmlSourceEditor"));
+    sourceEditor_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    sourceEditor_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    contentTabs_->addTab(sourceEditor_, tr("Исходный XHTML"));
+    setCentralWidget(contentTabs_);
     resizeDocks({navigationDock_}, {255}, Qt::Horizontal);
+    connect(sourceEditor_->document(), &QTextDocument::modificationChanged, this, [this](bool modified) {
+        saveAction_->setEnabled(modified && !currentArchivePath_.isEmpty());
+        contentTabs_->setTabText(1, modified ? tr("Исходный XHTML *") : tr("Исходный XHTML"));
+    });
 
     auto *navigationMenu = menuBar()->addMenu(tr("Переход"));
     auto *backAction = navigationMenu->addAction(tr("Назад"));
@@ -172,9 +216,30 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     findPreviousAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F3));
     connect(findPreviousAction, &QAction::triggered, this, [this] { searchText(false); });
 
-    auto *toolbar = addToolBar(tr("Чтение"));
+    auto *editMenu = menuBar()->addMenu(tr("Правка"));
+    auto *undoAction = editMenu->addAction(tr("Отменить"));
+    undoAction->setShortcut(QKeySequence::Undo);
+    connect(undoAction, &QAction::triggered, sourceEditor_, &QPlainTextEdit::undo);
+    auto *redoAction = editMenu->addAction(tr("Повторить"));
+    redoAction->setShortcut(QKeySequence::Redo);
+    connect(redoAction, &QAction::triggered, sourceEditor_, &QPlainTextEdit::redo);
+    auto *cutAction = editMenu->addAction(tr("Вырезать"));
+    cutAction->setShortcut(QKeySequence::Cut);
+    connect(cutAction, &QAction::triggered, sourceEditor_, &QPlainTextEdit::cut);
+    auto *copyAction = editMenu->addAction(tr("Копировать"));
+    copyAction->setShortcut(QKeySequence::Copy);
+    connect(copyAction, &QAction::triggered, sourceEditor_, &QPlainTextEdit::copy);
+    auto *pasteAction = editMenu->addAction(tr("Вставить"));
+    pasteAction->setShortcut(QKeySequence::Paste);
+    connect(pasteAction, &QAction::triggered, sourceEditor_, &QPlainTextEdit::paste);
+    auto *selectAllAction = editMenu->addAction(tr("Выделить всё"));
+    selectAllAction->setShortcut(QKeySequence::SelectAll);
+    connect(selectAllAction, &QAction::triggered, sourceEditor_, &QPlainTextEdit::selectAll);
+
+    auto *toolbar = addToolBar(tr("Книга"));
     toolbar->setMovable(false);
     toolbar->addAction(openAction);
+    toolbar->addAction(saveAction_);
     toolbar->addAction(backAction);
     toolbar->addAction(forwardAction);
     toolbar->addSeparator();
@@ -186,17 +251,30 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     toolbar->addAction(findAction);
 
     connect(tree_, &QTreeWidget::currentItemChanged, this,
-            [this](QTreeWidgetItem *current, QTreeWidgetItem *) {
+            [this](QTreeWidgetItem *current, QTreeWidgetItem *previous) {
         if (!current) return;
         const QString archivePath = current->data(0, Qt::UserRole).toString();
         if (archivePath.isEmpty()) return;
-        reader_->openChapter(epubPath_, archivePath);
-        const int chapterNumber = tree_->indexOfTopLevelItem(current) + 1;
-        statusBar()->showMessage(
-            tr("Глава %1 из %2 — %3")
-                .arg(chapterNumber)
-                .arg(chapters_.size())
-                .arg(current->text(0)));
+        if (sourceEditor_->document()->isModified() && !confirmSaveChanges()) {
+            QSignalBlocker blocker(tree_);
+            tree_->setCurrentItem(previous);
+            return;
+        }
+        try {
+            const QByteArray source = EpubArchive::readResource(epubPath_, archivePath);
+            currentArchivePath_ = archivePath;
+            sourceEditor_->setPlainText(QString::fromUtf8(source));
+            sourceEditor_->document()->setModified(false);
+            reader_->openChapter(epubPath_, archivePath);
+            const int chapterNumber = tree_->indexOfTopLevelItem(current) + 1;
+            statusBar()->showMessage(
+                tr("Глава %1 из %2 — %3")
+                    .arg(chapterNumber)
+                    .arg(chapters_.size())
+                    .arg(current->text(0)));
+        } catch (const std::exception &error) {
+            QMessageBox::critical(this, tr("Не удалось открыть главу"), QString::fromUtf8(error.what()));
+        }
     });
     connect(reader_, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
         if (url.scheme() == QStringLiteral("epub")) {
@@ -255,16 +333,53 @@ void MainWindow::searchText(bool forward) {
     statusBar()->showMessage(tr("Не найдено: %1").arg(searchTerm_), 5000);
 }
 
+bool MainWindow::saveCurrentChapter() {
+    if (currentArchivePath_.isEmpty()) return false;
+    const QByteArray contents = sourceEditor_->toPlainText().toUtf8();
+    try {
+        validateXhtml(contents);
+        EpubArchive::writeResource(epubPath_, currentArchivePath_, contents);
+        sourceEditor_->document()->setModified(false);
+        reader_->openChapter(epubPath_, currentArchivePath_);
+        statusBar()->showMessage(tr("Глава сохранена в EPUB"), 4000);
+        return true;
+    } catch (const std::exception &error) {
+        QMessageBox::critical(this, tr("Не удалось сохранить главу"),
+                              QString::fromUtf8(error.what()));
+        return false;
+    }
+}
+
+bool MainWindow::confirmSaveChanges() {
+    if (!sourceEditor_->document()->isModified()) return true;
+    const auto answer = QMessageBox::warning(
+        this, tr("Есть несохранённые изменения"),
+        tr("Сохранить изменения текущей главы?"),
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+        QMessageBox::Save);
+    if (answer == QMessageBox::Save) return saveCurrentChapter();
+    return answer == QMessageBox::Discard;
+}
+
+void MainWindow::closeEvent(QCloseEvent *event) {
+    if (confirmSaveChanges()) event->accept();
+    else event->ignore();
+}
+
 void MainWindow::openEpub(const QString &path) {
     try {
         const EpubBook book = EpubArchive::inspect(path);
+        if (!confirmSaveChanges()) return;
         epubPath_ = path;
+        currentArchivePath_.clear();
         tree_->clear();
         chapters_.clear();
         reader_->clear();
+        sourceEditor_->clear();
+        sourceEditor_->document()->setModified(false);
         searchTerm_.clear();
 
-        bookInfo_ = tr("Название: %1\nАвтор: %2\nФайл: %3\nМатериалов: %4\n\nКнига открыта только для чтения.")
+        bookInfo_ = tr("Название: %1\nАвтор: %2\nФайл: %3\nМатериалов: %4\n\nГлавы книги можно редактировать и сохранять в EPUB.")
                         .arg(book.title, book.creator, QFileInfo(path).fileName())
                         .arg(book.resources.size());
 

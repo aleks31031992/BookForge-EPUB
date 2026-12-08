@@ -163,3 +163,47 @@ QByteArray EpubArchive::readResource(const QString &filePath, const QString &arc
     ZipPtr archive = openArchive(filePath);
     return readEntry(archive.get(), safePath, kMaxResourceBytes);
 }
+
+void EpubArchive::writeResource(const QString &filePath, const QString &archivePath,
+                                const QByteArray &contents) {
+    if (static_cast<quint64>(contents.size()) > kMaxResourceBytes)
+        throw std::runtime_error("EPUB resource is too large to edit");
+    const QString safePath = resolvePackagePath(archivePath);
+
+    // libzip expects host file names in UTF-8 on Windows.
+    int error = 0;
+#ifdef _WIN32
+    const QByteArray nativePath = filePath.toUtf8();
+#else
+    const QByteArray nativePath = QFile::encodeName(filePath);
+#endif
+    zip_t *raw = zip_open(nativePath.constData(), 0, &error);
+    if (!raw) {
+        throw std::runtime_error("Cannot open EPUB for editing (libzip error " +
+                                 std::to_string(error) + ")");
+    }
+    ZipPtr archive(raw, &zip_discard);
+
+    const QByteArray utf8Name = safePath.toUtf8();
+    const zip_int64_t index = zip_name_locate(archive.get(), utf8Name.constData(),
+                                               ZIP_FL_ENC_GUESS);
+    if (index < 0)
+        throw std::runtime_error("EPUB chapter to edit was not found");
+
+    zip_source_t *source = zip_source_buffer(archive.get(), contents.constData(),
+                                              static_cast<zip_uint64_t>(contents.size()), 0);
+    if (!source)
+        throw std::runtime_error("Cannot prepare the edited EPUB chapter");
+    if (zip_file_replace(archive.get(), static_cast<zip_uint64_t>(index), source, 0) != 0) {
+        zip_source_free(source);
+        throw std::runtime_error("Cannot replace the EPUB chapter");
+    }
+
+    zip_t *toClose = archive.release();
+    if (zip_close(toClose) != 0) {
+        const char *details = zip_strerror(toClose);
+        const std::string message = details ? details : "unknown libzip error";
+        zip_discard(toClose);
+        throw std::runtime_error("Cannot save EPUB archive: " + message);
+    }
+}
