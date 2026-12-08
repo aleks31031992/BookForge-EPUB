@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QSet>
 #include <QXmlStreamReader>
+#include <QUrl>
 
 #include <zip.h>
 
@@ -15,9 +16,10 @@
 
 namespace {
 constexpr zip_uint64_t kMaxXmlBytes = 16 * 1024 * 1024;
+constexpr zip_uint64_t kMaxResourceBytes = 64 * 1024 * 1024;
 using ZipPtr = std::unique_ptr<zip_t, decltype(&zip_discard)>;
 
-QByteArray readEntry(zip_t *archive, const QString &path) {
+QByteArray readEntry(zip_t *archive, const QString &path, zip_uint64_t maxBytes = kMaxXmlBytes) {
     const QByteArray utf8 = path.toUtf8();
     zip_int64_t index = zip_name_locate(archive, utf8.constData(), ZIP_FL_ENC_GUESS);
     if (index < 0) throw std::runtime_error("EPUB entry not found");
@@ -25,7 +27,7 @@ QByteArray readEntry(zip_t *archive, const QString &path) {
     zip_stat_t stat;
     zip_stat_init(&stat);
     if (zip_stat_index(archive, static_cast<zip_uint64_t>(index), 0, &stat) != 0 ||
-        stat.size > kMaxXmlBytes) {
+        stat.size > maxBytes) {
         throw std::runtime_error("EPUB metadata entry is too large or unreadable");
     }
 
@@ -83,9 +85,20 @@ ZipPtr openArchive(const QString &filePath) {
 
 QString resolvePackagePath(QString path) {
     path = QDir::cleanPath(path);
-    if (path == "." || path.startsWith("../") || path.startsWith('/') || path.contains(':'))
-        throw std::runtime_error("Unsafe OPF path in EPUB container");
+    if (path == "." || path.startsWith("../") || path == ".." ||
+        path.startsWith('/') || path.contains(':'))
+        throw std::runtime_error("Unsafe path in EPUB package");
     return path;
+}
+
+QString resolveManifestHref(const QString &packagePath, const QString &href) {
+    const QString decoded = QUrl::fromPercentEncoding(href.toUtf8());
+    const QString path = decoded.section('?', 0, 0).section('#', 0, 0);
+    if (path.startsWith('/') || path.contains(':'))
+        throw std::runtime_error("Unsafe resource path in EPUB package");
+    const QString packageDirectory = QFileInfo(packagePath).path();
+    return resolvePackagePath(QDir(packageDirectory == "." ? QString() : packageDirectory)
+                                  .filePath(path));
 }
 }
 
@@ -130,6 +143,7 @@ EpubBook EpubArchive::inspect(const QString &filePath) {
             EpubResource resource;
             resource.id = attrs.value("id").toString();
             resource.href = attrs.value("href").toString();
+            resource.archivePath = resolveManifestHref(packagePath, resource.href);
             resource.mediaType = attrs.value("media-type").toString();
             if (!resource.id.isEmpty() && !resource.href.isEmpty()) {
                 book.resources.push_back(resource);
@@ -144,4 +158,8 @@ EpubBook EpubArchive::inspect(const QString &filePath) {
     for (auto &resource : book.resources) resource.inSpine = spineIds.contains(resource.id);
     return book;
 }
-
+QByteArray EpubArchive::readResource(const QString &filePath, const QString &archivePath) {
+    const QString safePath = resolvePackagePath(QUrl::fromPercentEncoding(archivePath.toUtf8()));
+    ZipPtr archive = openArchive(filePath);
+    return readEntry(archive.get(), safePath, kMaxResourceBytes);
+}
