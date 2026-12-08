@@ -159,7 +159,7 @@ EpubBook EpubArchive::inspect(const QString &filePath) {
     return book;
 }
 QByteArray EpubArchive::readResource(const QString &filePath, const QString &archivePath) {
-    const QString safePath = resolvePackagePath(QUrl::fromPercentEncoding(archivePath.toUtf8()));
+    const QString safePath = resolvePackagePath(archivePath);
     ZipPtr archive = openArchive(filePath);
     return readEntry(archive.get(), safePath, kMaxResourceBytes);
 }
