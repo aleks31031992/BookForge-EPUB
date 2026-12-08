@@ -1,4 +1,4 @@
-#include "app/command_line.h"
+#include "../src/app/command_line.h"
 
 #include <QtTest>
 
@@ -7,12 +7,12 @@ class CommandLineTest : public QObject {
 
 private slots:
     void noInputFiles() {
-        QCOMPARE(inputFileArguments({"BookForgeEPUB.exe"}), QStringList{});
+        QCOMPARE(inputFileArguments({QStringLiteral("BookForgeEPUB.exe")}), QStringList{});
     }
 
     void preservesQuotedUnicodePath() {
         const QString path = QString::fromUtf8("C:/Books/Книга с пробелами.epub");
-        QCOMPARE(inputFileArguments({"BookForgeEPUB.exe", path}), QStringList{path});
+        QCOMPARE(inputFileArguments({QStringLiteral("BookForgeEPUB.exe"), path}), QStringList{path});
     }
 
     void acceptsMultipleFiles() {
