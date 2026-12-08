@@ -1,4 +1,5 @@
 #include "../src/app/main_window.h"
+#include "../src/epub/epub_archive.h"
 
 #include <QAction>
 #include <QDockWidget>
