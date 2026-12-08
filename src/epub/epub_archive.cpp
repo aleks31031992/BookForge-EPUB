@@ -12,7 +12,6 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <string>
 
 namespace {
 constexpr zip_uint64_t kMaxXmlBytes = 16 * 1024 * 1024;
