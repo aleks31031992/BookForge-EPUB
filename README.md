@@ -27,7 +27,7 @@
 
 ## Сборка
 
-Требуются CMake 3.25+, C++20 компилятор, Qt 6.8+ (рекомендуется актуальная ветка Qt 6.12 LTS) и libzip 1.10+ с pkg-config.
+Требуются CMake 3.25+, C++20 компилятор, Qt 6.8+ (рекомендуется актуальная ветка Qt 6.12 LTS) и libzip 1.10+ с CMake package config.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
