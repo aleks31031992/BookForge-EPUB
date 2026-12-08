@@ -21,6 +21,7 @@ jobs:
           version: '6.12.1'
           arch: win64_msvc2022_64
           cache: true
+          aqtsource: git+https://github.com/miurahr/aqtinstall.git@148bd302d09a990a9ad3e55a9df7359414e2ad6d
 
       - name: Install libzip
         shell: pwsh
