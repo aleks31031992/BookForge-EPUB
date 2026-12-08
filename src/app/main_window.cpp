@@ -8,11 +8,14 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QInputDialog>
+#include <QImage>
+#include <QLineEdit>
 #include <QKeySequence>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QStatusBar>
 #include <QTextBrowser>
+#include <QTextCursor>
 #include <QTextDocument>
 #include <QToolBar>
 #include <QTreeWidget>
@@ -51,7 +54,7 @@ public:
     explicit EpubTextBrowser(QWidget *parent = nullptr) : QTextBrowser(parent) {
         setOpenExternalLinks(false);
         setOpenLinks(false);
-        setDocumentMargin(30);
+        document()->setDocumentMargin(30);
     }
 
     void openChapter(const QString &epubPath, const QString &archivePath) {
@@ -205,7 +208,7 @@ void MainWindow::selectChapter(int offset) {
     if (chapters_.isEmpty()) return;
     int index = tree_->indexOfTopLevelItem(tree_->currentItem());
     if (index < 0) index = 0;
-    index = std::clamp(index + offset, 0, chapters_.size() - 1);
+    index = std::clamp(index + offset, 0, static_cast<int>(chapters_.size()) - 1);
     tree_->setCurrentItem(chapters_.at(index));
     tree_->scrollToItem(chapters_.at(index));
 }

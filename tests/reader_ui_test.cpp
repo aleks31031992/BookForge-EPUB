@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QTextBrowser>
+#include <QTreeWidget>
 #include <QTemporaryDir>
 #include <QtTest>
 
