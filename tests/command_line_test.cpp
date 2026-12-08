@@ -63,11 +63,16 @@ private slots:
             "<manifest><item id=\"chapter\" href=\"chapter.xhtml\" "
             "media-type=\"application/xhtml+xml\"/></manifest>"
             "<spine><itemref idref=\"chapter\"/></spine></package>");
+        const QByteArray chapter(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Chapter text</p>"
+            "</body></html>");
 
         const bool entriesAdded =
             addEntry(archive, "mimetype", mimetype) &&
             addEntry(archive, "META-INF/container.xml", container) &&
-            addEntry(archive, "content.opf", package);
+            addEntry(archive, "content.opf", package) &&
+            addEntry(archive, "chapter.xhtml", chapter);
         if (!entriesAdded) {
             zip_discard(archive);
             QFAIL("Could not write test EPUB entries");
@@ -90,6 +95,7 @@ private slots:
         QCOMPARE(book.title, QStringLiteral("Test book"));
         QCOMPARE(book.creator, QStringLiteral("Author"));
         QCOMPARE(book.readingOrder, QStringList{QStringLiteral("chapter")});
+        QCOMPARE(EpubArchive::readResource(unicodePath, book.resources.first().archivePath), chapter);
     }
 };
 
