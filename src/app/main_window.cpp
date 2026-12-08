@@ -445,7 +445,7 @@ void MainWindow::insertLink() {
         QStringLiteral("https://"), &accepted).trimmed();
     if (!accepted || target.isEmpty()) return;
     const QString safeTarget = QUrl(target).toString(QUrl::FullyEncoded).toHtmlEscaped();
-    wrapSelection(QStringLiteral("<a href=\\"") + safeTarget + QStringLiteral("\\">"),
+    wrapSelection(QStringLiteral("<a href=\"") + safeTarget + QStringLiteral("\">"),
                   QStringLiteral("</a>"));
 }
 
@@ -467,8 +467,8 @@ void MainWindow::insertImage() {
     const QString alt = cursor.hasSelection()
                             ? cursor.selectedText().toHtmlEscaped()
                             : QFileInfo(archiveImage).completeBaseName().toHtmlEscaped();
-    cursor.insertText(QStringLiteral("<img src=\\"") + relativePath.toHtmlEscaped() +
-                      QStringLiteral("\\" alt=\\"") + alt + QStringLiteral("\\" />"));
+    cursor.insertText(QStringLiteral("<img src=\"") + relativePath.toHtmlEscaped() +
+                      QStringLiteral("\" alt=\"") + alt + QStringLiteral("\" />"));
     sourceEditor_->setTextCursor(cursor);
     sourceEditor_->setFocus();
 }
