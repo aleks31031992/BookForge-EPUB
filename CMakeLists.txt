@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.25)
+project(BookForgeEPUB VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+
+find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
+find_package(libzip 1.10 CONFIG REQUIRED)
+
+qt_add_executable(BookForgeEPUB
+  src/main.cpp
+  src/app/main_window.cpp
+  src/app/main_window.h
+  src/epub/epub_archive.cpp
+  src/epub/epub_archive.h
+)
+target_link_libraries(BookForgeEPUB PRIVATE Qt6::Widgets libzip::zip)
+install(TARGETS BookForgeEPUB RUNTIME DESTINATION bin)
+
