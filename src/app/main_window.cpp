@@ -164,7 +164,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     auto *searchMenu = menuBar()->addMenu(tr("Поиск"));
     auto *findAction = searchMenu->addAction(tr("Найти в книге…"));
     findAction->setShortcut(QKeySequence::Find);
-    connect(findAction, &QAction::triggered, this, [this] { searchText(true); });
+    connect(findAction, &QAction::triggered, this, [this] { searchTerm_.clear(); searchText(true); });
     auto *findNextAction = searchMenu->addAction(tr("Найти далее"));
     findNextAction->setShortcut(QKeySequence(Qt::Key_F3));
     connect(findNextAction, &QAction::triggered, this, [this] { searchText(true); });
@@ -191,7 +191,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
         const QString archivePath = current->data(0, Qt::UserRole).toString();
         if (archivePath.isEmpty()) return;
         reader_->openChapter(epubPath_, archivePath);
-        statusBar()->showMessage(current->text(0));
+        const int chapterNumber = tree_->indexOfTopLevelItem(current) + 1;\n        statusBar()->showMessage(tr("Глава %1 из %2 — %3").arg(chapterNumber).arg(chapters_.size()).arg(current->text(0)));
     });
     connect(reader_, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
         if (url.scheme() == QStringLiteral("epub")) {
@@ -277,11 +277,11 @@ void MainWindow::openEpub(const QString &path) {
         setWindowTitle(tr("%1 — BookForge EPUB").arg(QFileInfo(path).fileName()));
         if (!chapters_.isEmpty()) {
             tree_->setCurrentItem(chapters_.first());
-            tree_->setFocus();
+            reader_->setFocus();
         } else {
             reader_->setHtml(tr("<p>В этой книге не найдено глав для чтения.</p>"));
         }
-        statusBar()->showMessage(tr("%1 глава(ы)").arg(chapters_.size()));
+        if (chapters_.isEmpty()) statusBar()->showMessage(tr("В книге нет глав"));
     } catch (const std::exception &error) {
         QMessageBox::critical(this, tr("Не удалось открыть EPUB"),
                               QString::fromUtf8(error.what()));
