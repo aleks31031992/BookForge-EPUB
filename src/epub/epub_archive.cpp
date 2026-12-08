@@ -1,6 +1,7 @@
 #include "epub_archive.h"
 
 #include <QFileInfo>
+#include <QFile>
 #include <QDir>
 #include <QHash>
 #include <QSet>
@@ -72,7 +73,6 @@ EpubBook EpubArchive::inspect(const QString &filePath) {
     QXmlStreamReader xml(opf);
     EpubBook book;
     book.packagePath = packagePath;
-    QHash<QString, int> resourceById;
     QSet<QString> spineIds;
     enum class Section { None, Metadata, Manifest, Spine } section = Section::None;
 
@@ -96,7 +96,6 @@ EpubBook EpubArchive::inspect(const QString &filePath) {
             resource.href = attrs.value("href").toString();
             resource.mediaType = attrs.value("media-type").toString();
             if (!resource.id.isEmpty() && !resource.href.isEmpty()) {
-                resourceById.insert(resource.id, book.resources.size());
                 book.resources.push_back(resource);
             }
         } else if (section == Section::Spine && name == "itemref") {
