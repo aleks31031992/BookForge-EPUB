@@ -1,0 +1,61 @@
+name: Windows x64 installer
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-installer:
+    runs-on: windows-2022
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6.12.1 for MSVC 2022 x64
+        uses: jurplel/install-qt-action@v4.5.0
+        with:
+          version: '6.12.1'
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Install libzip
+        shell: pwsh
+        run: '& "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install libzip:x64-windows'
+
+      - name: Configure
+        shell: pwsh
+        run: >-
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows
+          "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+
+      - name: Build release
+        run: cmake --build build --config Release --parallel
+
+      - name: Bundle runtime dependencies
+        shell: pwsh
+        run: |
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item 'build/Release/BookForgeEPUB.exe' $dist
+          & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --compiler-runtime --dir $dist "$dist/BookForgeEPUB.exe"
+          $vcpkgBin = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows/bin'
+          Get-ChildItem -LiteralPath $vcpkgBin -Filter '*.dll' -File | Copy-Item -Destination $dist -Force
+
+      - name: Build installer
+        shell: pwsh
+        run: '& "C:/Program Files (x86)/Inno Setup 6/ISCC.exe" installer/windows.iss'
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: BookForge-EPUB-Windows-x64-Setup
+          path: artifacts/BookForge-EPUB-Setup-x64.exe
+          if-no-files-found: error
+          retention-days: 14
+
