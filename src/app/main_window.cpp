@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <exception>
 
-namespace {
 class EpubTextBrowser final : public QTextBrowser {
 public:
     explicit EpubTextBrowser(QWidget *parent = nullptr) : QTextBrowser(parent) {
@@ -56,7 +55,6 @@ protected:
 private:
     QString epubPath_;
 };
-}
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     setWindowTitle("BookForge EPUB");
