@@ -36,6 +36,8 @@ cmake --build build --parallel
 
 The build has not been verified in the current workspace: CMake, a C++ compiler, and the Qt SDK were not found.
 
+A Windows x64 installer is configured through GitHub Actions; see [the instructions](docs/WINDOWS_BUILD.md). The installer will contain the early application scaffold, not a finished editor.
+
 ## Project layout
 
 ```text
