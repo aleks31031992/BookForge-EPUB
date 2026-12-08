@@ -73,6 +73,7 @@ private slots:
         QVERIFY(sourceEditor);
         sourceEditor->setPlainText(sourceEditor->toPlainText().replace(
             QStringLiteral("Reader body content."), QStringLiteral("Edited from the application.")));
+        sourceEditor->document()->setModified(true);
         auto *saveAction = window.findChild<QAction *>(QStringLiteral("saveChapterAction"));
         QVERIFY(saveAction);
         QVERIFY(saveAction->isEnabled());
