@@ -1,4 +1,5 @@
 #include "app/main_window.h"
+#include "app/command_line.h"
 
 #include <QApplication>
 
@@ -9,9 +10,9 @@ int main(int argc, char *argv[]) {
 
     MainWindow window;
     window.show();
-    if (argc > 1) {
-        window.openEpub(QString::fromLocal8Bit(argv[1]));
+    const QStringList inputFiles = inputFileArguments(QApplication::arguments());
+    for (const QString &path : inputFiles) {
+        window.openEpub(path);
     }
     return app.exec();
 }
-
