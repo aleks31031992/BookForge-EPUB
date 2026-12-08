@@ -92,8 +92,8 @@ QString resolvePackagePath(QString path) {
 }
 
 QString resolveManifestHref(const QString &packagePath, const QString &href) {
-    const QString decoded = QUrl::fromPercentEncoding(href.toUtf8());
-    const QString path = decoded.section('?', 0, 0).section('#', 0, 0);
+    const QString encodedPath = href.section('#', 0, 0).section('?', 0, 0);
+    const QString path = QUrl::fromPercentEncoding(encodedPath.toUtf8());
     if (path.startsWith('/') || path.contains(':'))
         throw std::runtime_error("Unsafe resource path in EPUB package");
     const QString packageDirectory = QFileInfo(packagePath).path();
@@ -143,9 +143,9 @@ EpubBook EpubArchive::inspect(const QString &filePath) {
             EpubResource resource;
             resource.id = attrs.value("id").toString();
             resource.href = attrs.value("href").toString();
-            resource.archivePath = resolveManifestHref(packagePath, resource.href);
             resource.mediaType = attrs.value("media-type").toString();
             if (!resource.id.isEmpty() && !resource.href.isEmpty()) {
+                resource.archivePath = resolveManifestHref(packagePath, resource.href);
                 book.resources.push_back(resource);
             }
         } else if (section == Section::Spine && name == "itemref") {
