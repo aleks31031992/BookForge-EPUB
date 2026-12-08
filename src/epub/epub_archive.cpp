@@ -1,0 +1,112 @@
+#include "epub_archive.h"
+
+#include <QFileInfo>
+#include <QDir>
+#include <QHash>
+#include <QSet>
+#include <QXmlStreamReader>
+
+#include <zip.h>
+
+#include <memory>
+#include <stdexcept>
+
+namespace {
+constexpr zip_uint64_t kMaxXmlBytes = 16 * 1024 * 1024;
+using ZipPtr = std::unique_ptr<zip_t, decltype(&zip_discard)>;
+
+QByteArray readEntry(zip_t *archive, const QString &path) {
+    const QByteArray utf8 = path.toUtf8();
+    zip_int64_t index = zip_name_locate(archive, utf8.constData(), ZIP_FL_ENC_GUESS);
+    if (index < 0) throw std::runtime_error("EPUB entry not found");
+
+    zip_stat_t stat;
+    zip_stat_init(&stat);
+    if (zip_stat_index(archive, static_cast<zip_uint64_t>(index), 0, &stat) != 0 ||
+        stat.size > kMaxXmlBytes) {
+        throw std::runtime_error("EPUB metadata entry is too large or unreadable");
+    }
+
+    zip_file_t *raw = zip_fopen_index(archive, static_cast<zip_uint64_t>(index), 0);
+    if (!raw) throw std::runtime_error("Cannot read EPUB metadata entry");
+    std::unique_ptr<zip_file_t, decltype(&zip_fclose)> file(raw, &zip_fclose);
+    QByteArray data;
+    data.resize(static_cast<qsizetype>(stat.size));
+    zip_int64_t total = 0;
+    while (total < static_cast<zip_int64_t>(stat.size)) {
+        const zip_int64_t n = zip_fread(file.get(), data.data() + total,
+                                        stat.size - static_cast<zip_uint64_t>(total));
+        if (n <= 0) throw std::runtime_error("Truncated EPUB metadata entry");
+        total += n;
+    }
+    return data;
+}
+
+QString resolvePackagePath(QString path) {
+    path = QDir::cleanPath(path);
+    if (path == "." || path.startsWith("../") || path.startsWith('/') || path.contains(':'))
+        throw std::runtime_error("Unsafe OPF path in EPUB container");
+    return path;
+}
+}
+
+EpubBook EpubArchive::inspect(const QString &filePath) {
+    int error = 0;
+    ZipPtr archive(zip_open(QFile::encodeName(filePath).constData(), ZIP_RDONLY, &error), &zip_discard);
+    if (!archive) throw std::runtime_error("Cannot open EPUB ZIP archive");
+
+    const QByteArray container = readEntry(archive.get(), "META-INF/container.xml");
+    QXmlStreamReader containerXml(container);
+    QString packagePath;
+    while (!containerXml.atEnd()) {
+        containerXml.readNext();
+        if (containerXml.isStartElement() && containerXml.name() == "rootfile") {
+            packagePath = resolvePackagePath(containerXml.attributes().value("full-path").toString());
+            break;
+        }
+    }
+    if (containerXml.hasError() || packagePath.isEmpty())
+        throw std::runtime_error("Invalid EPUB container.xml");
+
+    const QByteArray opf = readEntry(archive.get(), packagePath);
+    QXmlStreamReader xml(opf);
+    EpubBook book;
+    book.packagePath = packagePath;
+    QHash<QString, int> resourceById;
+    QSet<QString> spineIds;
+    enum class Section { None, Metadata, Manifest, Spine } section = Section::None;
+
+    while (!xml.atEnd()) {
+        xml.readNext();
+        const QString name = xml.name().toString();
+        if (xml.isEndElement() && (name == "metadata" || name == "manifest" || name == "spine")) {
+            section = Section::None;
+            continue;
+        }
+        if (!xml.isStartElement()) continue;
+        if (name == "metadata") { section = Section::Metadata; continue; }
+        if (name == "manifest") { section = Section::Manifest; continue; }
+        if (name == "spine") { section = Section::Spine; continue; }
+        const auto attrs = xml.attributes();
+        if (section == Section::Metadata && name == "title") book.title = xml.readElementText();
+        else if (section == Section::Metadata && name == "creator") book.creator = xml.readElementText();
+        else if (section == Section::Manifest && name == "item") {
+            EpubResource resource;
+            resource.id = attrs.value("id").toString();
+            resource.href = attrs.value("href").toString();
+            resource.mediaType = attrs.value("media-type").toString();
+            if (!resource.id.isEmpty() && !resource.href.isEmpty()) {
+                resourceById.insert(resource.id, book.resources.size());
+                book.resources.push_back(resource);
+            }
+        } else if (section == Section::Spine && name == "itemref") {
+            const QString id = attrs.value("idref").toString();
+            spineIds.insert(id);
+            book.readingOrder.push_back(id);
+        }
+    }
+    if (xml.hasError()) throw std::runtime_error("Invalid OPF package document");
+    for (auto &resource : book.resources) resource.inSpine = spineIds.contains(resource.id);
+    return book;
+}
+
