@@ -191,7 +191,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
         const QString archivePath = current->data(0, Qt::UserRole).toString();
         if (archivePath.isEmpty()) return;
         reader_->openChapter(epubPath_, archivePath);
-        const int chapterNumber = tree_->indexOfTopLevelItem(current) + 1;\n        statusBar()->showMessage(tr("Глава %1 из %2 — %3").arg(chapterNumber).arg(chapters_.size()).arg(current->text(0)));
+        const int chapterNumber = tree_->indexOfTopLevelItem(current) + 1;
+        statusBar()->showMessage(
+            tr("Глава %1 из %2 — %3")
+                .arg(chapterNumber)
+                .arg(chapters_.size())
+                .arg(current->text(0)));
     });
     connect(reader_, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
         if (url.scheme() == QStringLiteral("epub")) {
