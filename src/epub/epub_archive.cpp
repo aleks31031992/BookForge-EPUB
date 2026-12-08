@@ -11,6 +11,8 @@
 
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <string>
 
 namespace {
 constexpr zip_uint64_t kMaxXmlBytes = 16 * 1024 * 1024;
@@ -43,6 +45,43 @@ QByteArray readEntry(zip_t *archive, const QString &path) {
     return data;
 }
 
+ZipPtr openArchive(const QString &filePath) {
+#ifdef _WIN32
+    // The narrow zip_open() path is not reliable for Unicode Windows paths.
+    // Open the file through libzip's native UTF-16 source API instead.
+    const std::wstring widePath = filePath.toStdWString();
+    zip_error_t error;
+    zip_error_init(&error);
+    zip_source_t *source = zip_source_win32w_create(widePath.c_str(), 0, -1, &error);
+    if (!source) {
+        const char *details = zip_error_strerror(&error);
+        const std::string message = details ? details : "unknown libzip error";
+        zip_error_fini(&error);
+        throw std::runtime_error("Cannot access EPUB file: " + message);
+    }
+
+    zip_t *raw = zip_open_from_source(source, ZIP_RDONLY, &error);
+    if (!raw) {
+        const char *details = zip_error_strerror(&error);
+        const std::string message = details ? details : "unknown libzip error";
+        zip_source_free(source);
+        zip_error_fini(&error);
+        throw std::runtime_error("Cannot open EPUB ZIP archive: " + message);
+    }
+    zip_error_fini(&error);
+    return ZipPtr(raw, &zip_discard);
+#else
+    int error = 0;
+    const QByteArray nativePath = QFile::encodeName(filePath);
+    zip_t *raw = zip_open(nativePath.constData(), ZIP_RDONLY, &error);
+    if (!raw) {
+        throw std::runtime_error("Cannot open EPUB ZIP archive (libzip error " +
+                                 std::to_string(error) + ")");
+    }
+    return ZipPtr(raw, &zip_discard);
+#endif
+}
+
 QString resolvePackagePath(QString path) {
     path = QDir::cleanPath(path);
     if (path == "." || path.startsWith("../") || path.startsWith('/') || path.contains(':'))
@@ -52,9 +91,7 @@ QString resolvePackagePath(QString path) {
 }
 
 EpubBook EpubArchive::inspect(const QString &filePath) {
-    int error = 0;
-    ZipPtr archive(zip_open(QFile::encodeName(filePath).constData(), ZIP_RDONLY, &error), &zip_discard);
-    if (!archive) throw std::runtime_error("Cannot open EPUB ZIP archive");
+    ZipPtr archive = openArchive(filePath);
 
     const QByteArray container = readEntry(archive.get(), "META-INF/container.xml");
     QXmlStreamReader containerXml(container);
