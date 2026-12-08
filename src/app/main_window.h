@@ -1,9 +1,11 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QString>
 
-class QLabel;
 class QTreeWidget;
+class QTextBrowser;
+class QLabel;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -13,7 +15,7 @@ public:
 
 private:
     QTreeWidget *tree_ = nullptr;
-    QLabel *preview_ = nullptr;
+    QTextBrowser *reader_ = nullptr;
     QLabel *properties_ = nullptr;
+    QString epubPath_;
 };
-
