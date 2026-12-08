@@ -29,4 +29,17 @@ if(BUILD_TESTING)
   )
   target_link_libraries(command_line_test PRIVATE Qt6::Test libzip::zip)
   add_test(NAME command_line_test COMMAND command_line_test)
+
+  qt_add_executable(reader_ui_test
+    tests/reader_ui_test.cpp
+    src/app/main_window.cpp
+    src/app/main_window.h
+    src/epub/epub_archive.cpp
+    src/epub/epub_archive.h
+  )
+  target_link_libraries(reader_ui_test PRIVATE Qt6::Widgets Qt6::Test libzip::zip)
+  add_test(NAME reader_ui_test COMMAND reader_ui_test)
+  set_tests_properties(reader_ui_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+  )
 endif()

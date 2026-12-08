@@ -2,25 +2,56 @@
 
 #include "../epub/epub_archive.h"
 
+#include <QAction>
+#include <QDesktopServices>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QImage>
-#include <QLabel>
+#include <QInputDialog>
+#include <QKeySequence>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QStatusBar>
 #include <QTextBrowser>
 #include <QTextDocument>
+#include <QToolBar>
 #include <QTreeWidget>
 #include <QUrl>
+#include <QXmlStreamReader>
 
 #include <algorithm>
 #include <exception>
+
+namespace {
+QString chapterHeading(const QString &epubPath, const EpubResource &resource) {
+    try {
+        const QByteArray contents = EpubArchive::readResource(epubPath, resource.archivePath);
+        QXmlStreamReader xml(contents);
+        QString documentTitle;
+        while (!xml.atEnd()) {
+            xml.readNext();
+            if (!xml.isStartElement()) continue;
+            const QString name = xml.name().toString().toLower();
+            if (name == QStringLiteral("title") && documentTitle.isEmpty()) {
+                documentTitle = xml.readElementText(QXmlStreamReader::IncludeChildElements).simplified();
+            } else if (name == QStringLiteral("h1") || name == QStringLiteral("h2")) {
+                const QString heading = xml.readElementText(QXmlStreamReader::IncludeChildElements).simplified();
+                if (!heading.isEmpty()) return heading;
+            }
+        }
+        if (!documentTitle.isEmpty()) return documentTitle;
+    } catch (const std::exception &) {
+    }
+    return QFileInfo(resource.href.section('#', 0, 0).section('?', 0, 0)).completeBaseName();
+}
+}
 
 class EpubTextBrowser final : public QTextBrowser {
 public:
     explicit EpubTextBrowser(QWidget *parent = nullptr) : QTextBrowser(parent) {
         setOpenExternalLinks(false);
+        setOpenLinks(false);
+        setDocumentMargin(30);
     }
 
     void openChapter(const QString &epubPath, const QString &archivePath) {
@@ -43,8 +74,8 @@ protected:
             const QByteArray bytes = EpubArchive::readResource(epubPath_, archivePath);
             if (type == QTextDocument::ImageResource) {
                 QImage image;
-                image.loadFromData(bytes);
-                return image;
+                if (image.loadFromData(bytes)) return image;
+                return {};
             }
             return QString::fromUtf8(bytes);
         } catch (const std::exception &) {
@@ -57,45 +88,163 @@ private:
 };
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
-    setWindowTitle("BookForge EPUB");
-    resize(1280, 800);
+    setWindowTitle(tr("BookForge EPUB"));
+    resize(1280, 850);
 
-    auto *fileMenu = menuBar()->addMenu(tr("File"));
-    auto *openAction = fileMenu->addAction(tr("Open EPUB…"));
+    auto *fileMenu = menuBar()->addMenu(tr("Файл"));
+    auto *openAction = fileMenu->addAction(tr("Открыть книгу…"));
+    openAction->setShortcut(QKeySequence::Open);
     connect(openAction, &QAction::triggered, this, [this] {
         const QString path = QFileDialog::getOpenFileName(
-            this, tr("Open EPUB"), {}, tr("EPUB books (*.epub);;All files (*)"));
+            this, tr("Открыть EPUB"), {}, tr("Книги EPUB (*.epub);;Все файлы (*)"));
         if (!path.isEmpty()) openEpub(path);
     });
+    auto *infoAction = fileMenu->addAction(tr("Сведения о книге"));
+    connect(infoAction, &QAction::triggered, this, [this] {
+        if (!bookInfo_.isEmpty())
+            QMessageBox::information(this, tr("Сведения о книге"), bookInfo_);
+    });
+    fileMenu->addSeparator();
+    auto *exitAction = fileMenu->addAction(tr("Выход"));
+    exitAction->setShortcut(QKeySequence::Quit);
+    connect(exitAction, &QAction::triggered, this, &QWidget::close);
 
-    auto *bookDock = new QDockWidget(tr("Book structure"), this);
-    tree_ = new QTreeWidget(bookDock);
+    auto *viewMenu = menuBar()->addMenu(tr("Вид"));
+    navigationDock_ = new QDockWidget(tr("Содержание"), this);
+    tree_ = new QTreeWidget(navigationDock_);
     tree_->setHeaderHidden(true);
-    bookDock->setWidget(tree_);
-    addDockWidget(Qt::LeftDockWidgetArea, bookDock);
+    tree_->setUniformRowHeights(true);
+    navigationDock_->setWidget(tree_);
+    navigationDock_->setMinimumWidth(210);
+    addDockWidget(Qt::LeftDockWidgetArea, navigationDock_);
+    viewMenu->addAction(navigationDock_->toggleViewAction());
 
     reader_ = new EpubTextBrowser(this);
-    reader_->setOpenLinks(true);
     setCentralWidget(reader_);
+    resizeDocks({navigationDock_}, {255}, Qt::Horizontal);
+
+    auto *navigationMenu = menuBar()->addMenu(tr("Переход"));
+    auto *backAction = navigationMenu->addAction(tr("Назад"));
+    backAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Left));
+    connect(backAction, &QAction::triggered, reader_, &QTextBrowser::backward);
+    auto *forwardAction = navigationMenu->addAction(tr("Вперёд"));
+    forwardAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Right));
+    connect(forwardAction, &QAction::triggered, reader_, &QTextBrowser::forward);
+    navigationMenu->addSeparator();
+    auto *previousChapter = navigationMenu->addAction(tr("Предыдущая глава"));
+    previousChapter->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_PageUp));
+    connect(previousChapter, &QAction::triggered, this, [this] { selectChapter(-1); });
+    auto *nextChapter = navigationMenu->addAction(tr("Следующая глава"));
+    nextChapter->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_PageDown));
+    connect(nextChapter, &QAction::triggered, this, [this] { selectChapter(1); });
+
+    auto *zoomInAction = viewMenu->addAction(tr("Увеличить текст"));
+    zoomInAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Plus));
+    connect(zoomInAction, &QAction::triggered, reader_, [this] { reader_->zoomIn(1); });
+    auto *zoomOutAction = viewMenu->addAction(tr("Уменьшить текст"));
+    zoomOutAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Minus));
+    connect(zoomOutAction, &QAction::triggered, reader_, [this] { reader_->zoomOut(1); });
+    auto *resetZoomAction = viewMenu->addAction(tr("Обычный размер"));
+    resetZoomAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_0));
+    connect(resetZoomAction, &QAction::triggered, this, [this] {
+        if (!chapters_.isEmpty()) {
+            const int index = tree_->indexOfTopLevelItem(tree_->currentItem());
+            if (index >= 0) reader_->openChapter(epubPath_, chapters_.at(index)->data(0, Qt::UserRole).toString());
+        }
+    });
+    auto *fullScreenAction = viewMenu->addAction(tr("Полный экран"));
+    fullScreenAction->setShortcut(QKeySequence(Qt::Key_F11));
+    connect(fullScreenAction, &QAction::triggered, this, [this] {
+        isFullScreen() ? showNormal() : showFullScreen();
+    });
+
+    auto *searchMenu = menuBar()->addMenu(tr("Поиск"));
+    auto *findAction = searchMenu->addAction(tr("Найти в книге…"));
+    findAction->setShortcut(QKeySequence::Find);
+    connect(findAction, &QAction::triggered, this, [this] { searchText(true); });
+    auto *findNextAction = searchMenu->addAction(tr("Найти далее"));
+    findNextAction->setShortcut(QKeySequence(Qt::Key_F3));
+    connect(findNextAction, &QAction::triggered, this, [this] { searchText(true); });
+    auto *findPreviousAction = searchMenu->addAction(tr("Найти выше"));
+    findPreviousAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F3));
+    connect(findPreviousAction, &QAction::triggered, this, [this] { searchText(false); });
+
+    auto *toolbar = addToolBar(tr("Чтение"));
+    toolbar->setMovable(false);
+    toolbar->addAction(openAction);
+    toolbar->addAction(backAction);
+    toolbar->addAction(forwardAction);
+    toolbar->addSeparator();
+    toolbar->addAction(previousChapter);
+    toolbar->addAction(nextChapter);
+    toolbar->addSeparator();
+    toolbar->addAction(zoomOutAction);
+    toolbar->addAction(zoomInAction);
+    toolbar->addAction(findAction);
 
     connect(tree_, &QTreeWidget::currentItemChanged, this,
             [this](QTreeWidgetItem *current, QTreeWidgetItem *) {
         if (!current) return;
         const QString archivePath = current->data(0, Qt::UserRole).toString();
         if (archivePath.isEmpty()) return;
-        try {
-            reader_->openChapter(epubPath_, archivePath);
-        } catch (const std::exception &error) {
-            QMessageBox::critical(this, tr("Cannot display chapter"),
-                                  QString::fromUtf8(error.what()));
+        reader_->openChapter(epubPath_, archivePath);
+        statusBar()->showMessage(current->text(0));
+    });
+    connect(reader_, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
+        if (url.scheme() == QStringLiteral("epub")) {
+            reader_->setSource(url);
+        } else if (url.scheme() == QStringLiteral("https") ||
+                   url.scheme() == QStringLiteral("http") ||
+                   url.scheme() == QStringLiteral("mailto")) {
+            QDesktopServices::openUrl(url);
         }
     });
+}
 
-    auto *propertiesDock = new QDockWidget(tr("Properties"), this);
-    properties_ = new QLabel(tr("No resource selected"), propertiesDock);
-    properties_->setMargin(12);
-    propertiesDock->setWidget(properties_);
-    addDockWidget(Qt::RightDockWidgetArea, propertiesDock);
+void MainWindow::selectChapter(int offset) {
+    if (chapters_.isEmpty()) return;
+    int index = tree_->indexOfTopLevelItem(tree_->currentItem());
+    if (index < 0) index = 0;
+    index = std::clamp(index + offset, 0, chapters_.size() - 1);
+    tree_->setCurrentItem(chapters_.at(index));
+    tree_->scrollToItem(chapters_.at(index));
+}
+
+void MainWindow::searchText(bool forward) {
+    if (chapters_.isEmpty()) return;
+    if (searchTerm_.isEmpty()) {
+        bool accepted = false;
+        searchTerm_ = QInputDialog::getText(this, tr("Найти в книге"),
+                                            tr("Текст для поиска:"), QLineEdit::Normal,
+                                            {}, &accepted);
+        if (!accepted || searchTerm_.isEmpty()) {
+            searchTerm_.clear();
+            return;
+        }
+    }
+
+    QTextDocument::FindFlags flags;
+    if (!forward) flags |= QTextDocument::FindBackward;
+    if (reader_->find(searchTerm_, flags)) {
+        statusBar()->showMessage(tr("Найдено: %1").arg(searchTerm_), 3000);
+        return;
+    }
+
+    // Continue the search in the next or previous chapter, wrapping at book ends.
+    int index = tree_->indexOfTopLevelItem(tree_->currentItem());
+    const int direction = forward ? 1 : -1;
+    for (int checked = 0; checked < chapters_.size(); ++checked) {
+        index = (index + direction + chapters_.size()) % chapters_.size();
+        tree_->setCurrentItem(chapters_.at(index));
+        QTextCursor cursor = reader_->textCursor();
+        cursor.movePosition(forward ? QTextCursor::Start : QTextCursor::End);
+        reader_->setTextCursor(cursor);
+        if (reader_->find(searchTerm_, flags)) {
+            statusBar()->showMessage(tr("Найдено: %1").arg(searchTerm_), 3000);
+            return;
+        }
+    }
+    statusBar()->showMessage(tr("Не найдено: %1").arg(searchTerm_), 5000);
 }
 
 void MainWindow::openEpub(const QString &path) {
@@ -103,36 +252,35 @@ void MainWindow::openEpub(const QString &path) {
         const EpubBook book = EpubArchive::inspect(path);
         epubPath_ = path;
         tree_->clear();
+        chapters_.clear();
         reader_->clear();
+        searchTerm_.clear();
 
-        auto *root = new QTreeWidgetItem(
-            tree_, {book.title.isEmpty() ? QFileInfo(path).fileName() : book.title});
-        root->setExpanded(true);
+        bookInfo_ = tr("Название: %1\nАвтор: %2\nФайл: %3\nМатериалов: %4\n\nКнига открыта только для чтения.")
+                        .arg(book.title, book.creator, QFileInfo(path).fileName())
+                        .arg(book.resources.size());
 
-        auto *spine = new QTreeWidgetItem(root, {tr("Reading order")});
-        QTreeWidgetItem *firstChapter = nullptr;
         for (const QString &id : book.readingOrder) {
             const auto it = std::find_if(book.resources.cbegin(), book.resources.cend(),
                                          [&id](const EpubResource &item) { return item.id == id; });
             if (it == book.resources.cend()) continue;
-            auto *chapter = new QTreeWidgetItem(spine, {it->href});
+            auto *chapter = new QTreeWidgetItem(tree_);
+            chapter->setText(0, chapterHeading(path, *it));
+            chapter->setToolTip(0, it->href);
             chapter->setData(0, Qt::UserRole, it->archivePath);
-            if (!firstChapter) firstChapter = chapter;
+            chapters_.push_back(chapter);
         }
 
-        auto *resources = new QTreeWidgetItem(root, {tr("Package resources")});
-        for (const auto &item : book.resources)
-            new QTreeWidgetItem(resources, {item.href + "  ·  " + item.mediaType});
-        spine->setExpanded(true);
-
-        properties_->setText(tr("Title: %1\nCreator: %2\nPackage: %3\nResources: %4\n\nRead-only inspection; saving is not implemented.")
-                                 .arg(book.title, book.creator, book.packagePath)
-                                 .arg(book.resources.size()));
         setWindowTitle(tr("%1 — BookForge EPUB").arg(QFileInfo(path).fileName()));
-
-        if (firstChapter) tree_->setCurrentItem(firstChapter);
-        else reader_->setHtml(tr("This EPUB has no readable chapters in its spine."));
+        if (!chapters_.isEmpty()) {
+            tree_->setCurrentItem(chapters_.first());
+            tree_->setFocus();
+        } else {
+            reader_->setHtml(tr("<p>В этой книге не найдено глав для чтения.</p>"));
+        }
+        statusBar()->showMessage(tr("%1 глава(ы)").arg(chapters_.size()));
     } catch (const std::exception &error) {
-        QMessageBox::critical(this, tr("Cannot open EPUB"), QString::fromUtf8(error.what()));
+        QMessageBox::critical(this, tr("Не удалось открыть EPUB"),
+                              QString::fromUtf8(error.what()));
     }
 }

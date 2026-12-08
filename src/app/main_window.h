@@ -2,9 +2,11 @@
 
 #include <QMainWindow>
 #include <QString>
+#include <QVector>
 
 class QTreeWidget;
-class QLabel;
+class QTreeWidgetItem;
+class QDockWidget;
 class EpubTextBrowser;
 
 class MainWindow : public QMainWindow {
@@ -14,8 +16,14 @@ public:
     void openEpub(const QString &path);
 
 private:
+    void selectChapter(int offset);
+    void searchText(bool forward);
+
     QTreeWidget *tree_ = nullptr;
+    QDockWidget *navigationDock_ = nullptr;
     EpubTextBrowser *reader_ = nullptr;
-    QLabel *properties_ = nullptr;
+    QVector<QTreeWidgetItem *> chapters_;
     QString epubPath_;
+    QString bookInfo_;
+    QString searchTerm_;
 };
