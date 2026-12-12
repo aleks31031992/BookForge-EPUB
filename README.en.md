@@ -1,62 +1,28 @@
 # BookForge EPUB
 
-**BookForge EPUB** is a free, cross-platform desktop EPUB editor for Windows x64 and Linux x64. The project is at an early development stage.
+Free desktop visual EPUB editor for Windows x64 and Linux x64, built with C++20 and Qt 6. [Russian](README.md)
 
-## Status
+## Version 0.2.0 — visual editing
 
-The initial scaffold provides a desktop layout with a book tree, a central preview/editing area, and a properties panel. It can read an EPUB ZIP container and inspect `container.xml`, the OPF manifest, and spine.
+Open a book, choose a chapter in the tree and edit the XHTML directly in the central visual editor. Local EPUB styles and images are rendered without network access.
 
-Content editing, XHTML/CSS rendering, saving, the visual CSS builder, and AI Hub are **not implemented**. No build or installer has been verified. Do not use this scaffold to edit your only copy of a book.
+- Bold, italic, underline, strike-through, subscript/superscript, text and highlight colors, chapter/paragraph background, font and size.
+- Headings, quotes, lists, alignment, indentation, spacing, hyperlinks, chapter search, zoom and undo/redo.
+- Visual table editing: insert/delete tables, rows/columns, merge adjacent cells, split, toggle header cells, background, vertical alignment, padding and border.
+- Session drafts across chapter navigation; Ctrl+S offers a separate edited EPUB on first save. Changed XHTML is validated and untouched ZIP members' raw compressed bytes are verified before atomic replacement.
 
-## Project goals
-
-- Edit the original EPUB as a package of resources.
-- Provide a familiar layout: book tree, visual editor, preview, and properties panel.
-- Add focused tools for text, tables, formulas, and other elements, plus a graphical CSS builder.
-- Plan an optional AI Hub for LAN Ollama and API providers.
-- Start with a safe MVP: inspect EPUBs and save while preserving untouched resources byte-for-byte.
-
-## Technology
-
-- C++20 and Qt 6 Widgets for a shared native desktop UI.
-- libzip to read ZIP packages without extracting files to arbitrary paths.
-- Qt Core XML stream reader for EPUB XML.
-- CMake as the build system.
-
-The stack was selected for GPL-3.0 compatibility: Qt is available under GPLv3, and libzip is BSD-3-Clause, which is GPLv3-compatible. See [docs/TECHNOLOGY.md](docs/TECHNOLOGY.md) for checked versions and sources. Exact build options and third-party components still need an audit before release.
+Development software: use copies until the installer is verified. Valid XHTML chapters up to 16 MiB are supported. Some complex table layouts cannot be structurally edited. Edited markup may be normalized. Signed EPUBs and encrypted chapters cannot be edited/saved; DRM, global stylesheet editing, structural/metadata editing, resource insertion, formatted paste, scripting and AI Hub remain future work.
 
 ## Build
 
-Requirements: CMake 3.25+, a C++20 compiler, Qt 6.8+ (the current Qt 6.12 LTS line is recommended), and libzip 1.10+ with its CMake package config.
+CMake 3.25+, C++20, Qt 6.8+ with **WebEngine Widgets**, libzip 1.10+.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
+ctest --test-dir build --output-on-failure
 ```
 
-The build has not been verified in the current workspace: CMake, a C++ compiler, and the Qt SDK were not found.
+See [Windows installer](docs/WINDOWS_BUILD.md), [architecture](docs/ARCHITECTURE.md) and [technology](docs/TECHNOLOGY.md).
 
-A Windows x64 installer is configured through GitHub Actions; see [the instructions](docs/WINDOWS_BUILD.md). The installer will contain the early application scaffold, not a finished editor.
-
-## Project layout
-
-```text
-src/
-  app/       main window and dock layout
-  epub/      container reading and EPUB structure analysis
-  editor/    planned editing model and commands
-  preview/   planned safe XHTML/CSS preview
-  ai/        planned AI Hub provider interface
-  styles/    planned visual CSS editor
-```
-
-Only `app/` and `epub/` exist today; the other areas describe future work, not implemented features.
-
-## License
-
-GNU General Public License v3.0. See [LICENSE](LICENSE).
-
-## Contributing
-
-Please open an issue before proposing a change. Build and automated CI checks will be added after a verifiable environment is available.
-
+GNU GPL v3.0. [LICENSE](LICENSE).

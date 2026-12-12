@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QByteArray>
+#include <QHash>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -8,7 +10,9 @@ struct EpubResource {
     QString id;
     QString href;
     QString mediaType;
+    QString archivePath;
     bool inSpine = false;
+    bool editable() const { return mediaType == "application/xhtml+xml" && !archivePath.isEmpty(); }
 };
 
 struct EpubBook {
@@ -22,5 +26,9 @@ struct EpubBook {
 class EpubArchive {
 public:
     static EpubBook inspect(const QString &filePath);
+    static QByteArray read(const QString &filePath, const QString &entry);
+    static void validateXhtml(const QByteArray &data);
+    // Source must be an immutable snapshot. Destination is replaced only after validation.
+    static void save(const QString &source, const QString &destination,
+                     const QHash<QString, QByteArray> &changes);
 };
-

@@ -1,8 +1,10 @@
 #include "app/main_window.h"
+#include "editor/book_page.h"
 
 #include <QApplication>
 
 int main(int argc, char *argv[]) {
+    BookSchemeHandler::registerScheme();
     QApplication app(argc, argv);
     QApplication::setApplicationName("BookForge EPUB");
     QApplication::setOrganizationName("BookForge");
@@ -14,4 +16,3 @@ int main(int argc, char *argv[]) {
     }
     return app.exec();
 }
-

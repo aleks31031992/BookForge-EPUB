@@ -1,27 +1,64 @@
-# Architecture
+# Architecture (0.2)
 
 ```text
-Qt Widgets UI
-  MainWindow (docks: Book Tree | Editor/Preview | Properties)
+Qt Widgets MainWindow
+  Book tree    | XHTML WYSIWYG (WebEngine) | Properties
        |
-       +-- EpubArchive (read-only package access)
-              +-- ZIP central directory via libzip
-              +-- META-INF/container.xml -> package document path
-              +-- OPF package -> metadata, manifest, spine
+       +-- immutable private EPUB snapshot
+       +-- per-chapter XHTML drafts
+       +-- BookPage + bookforge://book/... manifest-only scheme
+       |     off-the-record profile, no book scripts or external requests
+       |     visual_editor.js in ApplicationWorld
+       +-- EpubArchive: validate -> stage -> verify -> atomic save
 ```
 
-## MVP boundaries
+## Editing
 
-The current archive service opens an EPUB in read-only mode. It never extracts package members. The package document path from `container.xml` is normalized and rejected if it escapes the archive namespace. Metadata reads are capped to avoid unbounded allocation. The UI shows the spine in reading order and package resource references in a tree. This early parser has not yet been validated against a fixture corpus.
+The central area edits the actual XHTML DOM rather than converting chapters to a
+different rich-text document format. Images, relative links, CSS, namespaces,
+IDs, and semantic elements are preserved where untouched by edit commands.
+Only changed chapters are serialized. The original chapter's bytes are retained
+if it was only opened/read. Runtime editor decorations and contenteditable
+attributes are removed on export (pre-existing values are restored). Undo/redo
+are bounded per chapter and reset when it is reopened.
 
-Editing and saving are deliberately not wired yet. The future document model should keep the source archive immutable and track dirty members independently. Save should write to a temporary file beside the destination, copy untouched compressed ZIP members without decoding/re-encoding when the ZIP library permits it, validate the result, then atomically replace the destination. If raw compressed-copy preservation cannot be guaranteed for a source archive, the UI must say so before saving. A failed operation must leave the original intact.
+The visual toolbar provides native Chromium formatting commands, paragraph
+properties, hyperlink editing, and explicit table operations. Table structure
+operations use a logical grid with rowspan/colspan; malformed/nonrectangular
+layouts and columns with explicit colgroups may be refused instead of corrupted.
+Some native formatting operations can normalize the edited markup.
 
-## Planned modules
+## Security
 
-- `editor/`: semantic edit commands and dirty-resource tracking.
-- `preview/`: isolated rendering with external network/file access disabled.
-- `styles/`: visual CSS declarations editor with source view.
-- `ai/`: provider interface and explicit network connections (Ollama LAN, user-configured APIs).
+The private profile disables MainWorld JavaScript, remote/local disk resource
+access, navigation, popups, permissions and downloads. A request interceptor
+permits only passive requests within the custom book scheme or embedded data
+images. The scheme serves only declared local manifest members and applies CSP;
+it never extracts arbitrary files or makes requests to external servers. The
+editor script is trusted application code in ApplicationWorld, with no network
+access. Book scripts remain as inert source content but are not executed.
 
-These are architectural directions only; they are not implemented in the current scaffold.
+## Save
 
+Opening copies the ZIP to a private temporary snapshot. Selecting another chapter
+captures and validates only changed XHTML; drafts stay in memory. The first save
+offers a new EPUB filename by default. Saving stages a copy of the snapshot,
+replaces edited XHTML entries using libzip, checks the EPUB mimetype and package
+structure, validates edited chapters and compares the raw compressed byte
+streams and metadata of every unmodified member. If validation fails, saving
+is rejected. QSaveFile atomically commits a validated output, with direct-write
+fallback disabled. Signed EPUB editing and encrypted chapter editing are refused.
+No claim is made that the output ZIP as a whole, or each local ZIP header, is
+byte-identical. Full EPUBCheck validation is not yet integrated.
+
+## Limitations / next stages
+
+- Current WYSIWYG supports well-formed XHTML chapters (16 MiB per chapter).
+- Existing local CSS is rendered; formatting writes local CSS declarations or
+  native XHTML elements. A global visual stylesheet manager is still planned.
+- Clipboard paste is plain text; external linked media, scripts, DRM and
+  malformed XHTML are not editable/rendered as active content.
+- Advanced EPUB editing (resource creation, chapter restructuring, navigation
+  regeneration, metadata changes, scripting, AI Hub) is not yet implemented.
+- Renderer termination blocks saving rather than silently discarding current
+  chapter changes. Drafts are session-only; crash recovery is planned.
