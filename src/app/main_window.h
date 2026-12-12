@@ -3,6 +3,9 @@
 #include <QHash>
 #include <QMainWindow>
 #include <QVariant>
+#include <QColor>
+#include <QPalette>
+#include <QUrl>
 
 #include <QList>
 #include <functional>
@@ -14,6 +17,10 @@ class QAction;
 class QCloseEvent;
 class QComboBox;
 class QLabel;
+class QDockWidget;
+class QPlainTextEdit;
+class QPushButton;
+class SourceHighlighter;
 class QStackedWidget;
 class QTemporaryDir;
 class QToolBar;
@@ -51,6 +58,24 @@ private:
     void createLink();
     void pollState();
     void showError(const QString &message);
+    void buildSourceDock();
+    void updateSourceFromDisk();
+    void setSourceText(const QString &text);
+    void syncSource(int revision, bool dirty);
+    void beginSourceEdit();
+    void endSourceEdit(bool apply);
+    void showSettings();
+    void applyTheme();
+    void updateDarkPreview();
+    void followLink(const QString &href);
+    void navigateTo(const QString &entry, const QString &fragment);
+    void jumpToFragment();
+    QTreeWidgetItem *itemForEntry(const QString &entry) const;
+    void replaceInChapter();
+    void showOutline();
+    void refreshOutline();
+    void addIconAction(const QString &id, QAction *action);
+
 
     QTreeWidget *tree_ = nullptr;
     QTreeWidgetItem *currentItem_ = nullptr;
@@ -63,6 +88,32 @@ private:
     BookPage *page_ = nullptr;
     BookSchemeHandler *handler_ = nullptr;
 
+    QDockWidget *sourceDock_ = nullptr;
+    QPlainTextEdit *source_ = nullptr;
+    QLabel *sourceStatus_ = nullptr;
+    QPushButton *editSource_ = nullptr;
+    QPushButton *applySource_ = nullptr;
+    QPushButton *cancelSource_ = nullptr;
+    SourceHighlighter *highlighter_ = nullptr;
+    QAction *sourceToggle_ = nullptr;
+    QAction *settingsAction_ = nullptr;
+    QAction *backAction_ = nullptr;
+    QDockWidget *outlineDock_ = nullptr;
+    QTreeWidget *outline_ = nullptr;
+    QHash<QString,QAction *> iconActions_;
+    QPalette systemPalette_;
+    QString theme_ = "system";
+    bool darkPage_ = false;
+    bool darkTheme_ = false;
+    QString sourcePath_;
+    QString sourceType_;
+    QString pendingFragment_;
+    QList<QPair<QString,QString>> navigation_;
+    bool sourceEditing_ = false;
+    bool sourceWritable_ = false;
+    bool sourcePending_ = false;
+    int sourceRevision_ = -1;
+    int outlineRevision_ = -1;
     QToolBar *formatBar_ = nullptr;
     QToolBar *tableBar_ = nullptr;
     QHash<QString, QAction *> actions_;

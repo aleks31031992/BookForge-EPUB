@@ -13,6 +13,7 @@ struct EpubResource {
     QString archivePath;
     bool inSpine = false;
     bool editable() const { return mediaType == "application/xhtml+xml" && !archivePath.isEmpty(); }
+    bool sourceEditable() const { return editable() || (mediaType == "text/css" && !archivePath.isEmpty()); }
 };
 
 struct EpubBook {

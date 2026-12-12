@@ -1,4 +1,4 @@
-# Architecture (0.2)
+# Architecture (0.3)
 
 ```text
 Qt Widgets MainWindow
@@ -62,3 +62,28 @@ byte-identical. Full EPUBCheck validation is not yet integrated.
   regeneration, metadata changes, scripting, AI Hub) is not yet implemented.
 - Renderer termination blocks saving rather than silently discarding current
   chapter changes. Drafts are session-only; crash recovery is planned.
+
+## Workspace additions (0.3)
+
+The source dock has a read-only live view and an explicit editing mode, never
+two concurrent writers. Applying XHTML validates XML before replacing the draft
+and reloads the page. CSS drafts are allowed only for declared local stylesheet
+members. Local stylesheet edits are preserved in the same atomic save pipeline.
+
+Visual link clicks report relative targets to the native application; only
+manifest XHTML chapters in the current archive are navigable. All external
+navigation remains denied. The editor-only stylesheet contains dark preview,
+transient table grid selection, and optional offline Google Sans faces. Its
+contents never enter exported XHTML. Bundled fonts are served from a narrow
+allowlist, not arbitrary local files. Book font embedding is a separate future
+resource-management operation.
+
+A rectangular table selection is a logical grid of cells rather than one
+continuous DOM text range; merged-cell selections expand to cover entire cells.
+Grid highlights are temporary, and each selected cell is formatted independently.
+
+Feature roadmap toward Sigil-like functionality (not equivalence of interfaces):
+manifest/spine editing, add/remove/rename resources with link updates, metadata
+editing, generate EPUB TOC, whole-book regex search/replace, EPUBCheck validation,
+spellcheck and plugin compatibility. Existing book resources remain protected
+until these capabilities are implemented and tested.

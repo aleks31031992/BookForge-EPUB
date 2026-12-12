@@ -10,7 +10,7 @@
     const originalEditable = body.getAttribute("contenteditable");
     const originalSpell = body.getAttribute("spellcheck");
     const originalStyle = document.createElementNS(XHTML, "style");
-    originalStyle.textContent = `
+    const baseEditorStyle = `
         html { overflow-wrap: break-word; }
         body:focus { outline: none; }
         body[contenteditable="true"] td, body[contenteditable="true"] th {
@@ -19,6 +19,20 @@
         }
         body[contenteditable="true"] img { max-width: 100%; }
     `;
+    let darkPreview = false, selectionStyle = "";
+    const previewFonts = `
+        @font-face { font-family: "Google Sans"; src: url("bookforge://book/__bookforge_assets__/GoogleSans.ttf") format("truetype"); font-weight: 400 700; font-style: normal; font-display: swap; }
+        @font-face { font-family: "Google Sans"; src: url("bookforge://book/__bookforge_assets__/GoogleSans-Italic.ttf") format("truetype"); font-weight: 400 700; font-style: italic; font-display: swap; }
+    `;
+    function updateEditorStyle() {
+        originalStyle.textContent = baseEditorStyle + previewFonts + (darkPreview ? `
+            html { background: #20242c !important; color-scheme: dark; }
+            body { background-color: #20242c !important; color: #e5e7eb !important; }
+            body a { color: #94bfff !important; }
+            body hr { border-color: #727e90 !important; }
+        ` : "") + selectionStyle;
+    }
+    updateEditorStyle();
     document.head.appendChild(originalStyle);
     body.contentEditable = "true";
     body.setAttribute("spellcheck", "false");
@@ -92,7 +106,7 @@
         return { xml: serializer.serializeToString(body), mark: bookmark(), scroll: window.scrollY };
     }
     // Unified undo for native typing and DOM-based table editing. Bound memory and coalesce typing.
-    let history = [snapshot()], index = 0, lastType = 0, timer = 0;
+    let history = [snapshot()], index = 0, lastType = 0, timer = 0, revision = 0;
     let baseline = history[0].xml;
     function checkpoint(typing = false) {
         clearTimeout(timer);
@@ -110,6 +124,7 @@
             history.push(next);
             index += 1;
         }
+        ++revision;
         lastType = typing ? Date.now() : 0;
         let total = history.reduce((sum, h) => sum + h.xml.length * 2, 0);
         while (history.length > 2 && (history.length > 50 || total > 48 * 1024 * 1024)) {
@@ -138,6 +153,9 @@
         const next = index + delta;
         if (next >= 0 && next < history.length) {
             index = next;
+            ++revision;
+            clearCellSelection();
+            selectedRule = null;
             applyHistory(history[index]);
         }
     }
@@ -167,15 +185,53 @@
             undo(k === "y" || e.shiftKey ? 1 : -1);
         }
     });
-    // Never navigate away from the active document or import executable HTML from the clipboard.
+    // Links are resolved here, but native code decides whether an EPUB target is safe
+    // and loads it only after capturing current edits. No external navigation.
+    let pendingLink = "", selectedRule = null, suppressLinkClick = false;
     document.addEventListener("click", e => {
-        if (e.target.closest && e.target.closest("a, area, button, input, select, textarea"))
-            e.preventDefault();
+        const element = e.target.closest && e.target.closest("a[href], area[href], hr, button, input, select, textarea");
+        if (!element) return;
+        e.preventDefault();
+        if (element.localName === "hr") {
+            clearCellSelection();
+            selectedRule = element;
+            const range = document.createRange();
+            range.selectNode(element);
+            window.getSelection().removeAllRanges();
+            window.getSelection().addRange(range);
+            savedRange = range.cloneRange();
+            return;
+        }
+        if ((element.localName === "a" || element.localName === "area") &&
+            !suppressLinkClick && !cellSelection && window.getSelection().isCollapsed)
+            pendingLink = element.getAttribute("href") || "";
+        suppressLinkClick = false;
     }, true);
+    function jumpTo(fragment) {
+        clearCellSelection(); selectedRule=null;
+        if (!fragment) { window.scrollTo(0, 0); return true; }
+        const el = document.getElementById(fragment) ||
+            Array.from(document.getElementsByTagNameNS(XHTML, "a")).find(a => a.getAttribute("name") === fragment);
+        if (!el) return false;
+        el.scrollIntoView({block:"center", behavior:"instant"});
+        if (body.contains(el)) placeCaret(el);
+        return true;
+    }
     document.addEventListener("submit", e => e.preventDefault(), true);
     body.addEventListener("paste", e => {
         e.preventDefault();
-        document.execCommand("insertText", false, e.clipboardData.getData("text/plain"));
+        const text=e.clipboardData.getData("text/plain");
+        if(!cellSelection){document.execCommand("insertText",false,text);return;}
+        const {table,top,bottom,left,right,cells,start}=cellSelection;
+        const rows=text.replace(/\r\n/g,"\n").split("\n").map(r=>r.split("\t"));
+        const scalar=rows.length===1&&rows[0].length===1;
+        if(!scalar && (rows.length!==bottom-top+1||rows.some(r=>r.length!==right-left+1)||
+            cells.size!==(bottom-top+1)*(right-left+1)))return; // avoid spilling into unselected cells
+        flush();
+        const m=gridFor(table);
+        if(scalar)for(const c of cells)c.textContent=text;
+        else for(let y=top;y<=bottom;y++)for(let x=left;x<=right;x++)m.grid[y][x].textContent=rows[y-top][x-left];
+        placeCaret(start);flush();
     });
     body.addEventListener("drop", e => e.preventDefault());
 
@@ -249,6 +305,152 @@
             Array.from({ length: width }, (_, i) => !r[i]).some(Boolean)))
             throw new Error("Таблица не образует прямоугольную сетку.");
         return { rows, grid, width, positions };
+    }
+    // Cell selections are a separate logical rectangle, never a native text Range
+    // spanning intervening rows. The visual highlight lives only in the editor stylesheet.
+    let cellSelection = null, dragCell = null, pendingCopy = null;
+    function selectorFor(node) {
+        const parts = [];
+        for (let n = node; n && n !== body; n = n.parentElement)
+            parts.unshift(n.localName + ":nth-child(" + (Array.from(n.parentElement.children).indexOf(n)+1) + ")");
+        return "body > " + parts.join(" > ");
+    }
+    function clearCellSelection() {
+        if (!cellSelection && !selectionStyle) return;
+        cellSelection = null;
+        selectionStyle = "";
+        updateEditorStyle();
+    }
+    function selectCells(start, end) {
+        const table = start.closest("table");
+        if (!table || table !== end.closest("table")) return false;
+        const m = gridFor(table), a = m.positions.get(start), b = m.positions.get(end);
+        if (!a || !b) return false;
+        let top = Math.min(a.r,b.r), bottom = Math.max(a.r+a.h-1,b.r+b.h-1);
+        let left = Math.min(a.c,b.c), right = Math.max(a.c+a.w-1,b.c+b.w-1);
+        // Expand across intersecting merged cells, so no half-cell is selected.
+        let grew = true;
+        while (grew) {
+            grew = false;
+            for (let y=top;y<=bottom;y++) for(let x=left;x<=right;x++) {
+                const p=m.positions.get(m.grid[y][x]);
+                const bounds=[Math.min(top,p.r), Math.max(bottom,p.r+p.h-1),
+                    Math.min(left,p.c), Math.max(right,p.c+p.w-1)];
+                if (bounds[0]!==top || bounds[1]!==bottom || bounds[2]!==left || bounds[3]!==right) {
+                    [top,bottom,left,right]=bounds; grew=true;
+                }
+            }
+        }
+        if ((bottom-top+1)*(right-left+1)>5000) return false;
+        const cells = new Set();
+        for(let y=top;y<=bottom;y++) for(let x=left;x<=right;x++) cells.add(m.grid[y][x]);
+        cellSelection = {table, cells, start, top, bottom, left, right};
+        selectionStyle = "\n" + Array.from(cells,selectorFor).join(",\n") +
+            " { outline: 2px solid #4c9aff !important; outline-offset: -2px !important; background-color: rgba(76,154,255,.22) !important; }";
+        updateEditorStyle();
+        placeCaret(start);
+        return true;
+    }
+    document.addEventListener("mousedown", e => {
+        if (e.button !== 0) return;
+        selectedRule = null; suppressLinkClick = false;
+        const cell = e.target.closest && e.target.closest("td,th");
+        if (e.shiftKey && cellSelection && cell && cell.closest("table") === cellSelection.table) {
+            try { if(selectCells(cellSelection.start,cell)) { e.preventDefault(); return; } } catch (_) {}
+        }
+        clearCellSelection();
+        if(e.ctrlKey && cell) {
+            try { if(selectCells(cell,cell)) {e.preventDefault();suppressLinkClick=true;return;} } catch (_) {}
+        }
+        dragCell = cell || null;
+    }, true);
+    document.addEventListener("mousemove", e => {
+        if (!dragCell || !(e.buttons & 1)) return;
+        const cell = e.target.closest && e.target.closest("td,th");
+        if (!cell || cell.closest("table") !== dragCell.closest("table")) return;
+        if (cell !== dragCell || cellSelection) {
+            try {
+                if (selectCells(dragCell,cell)) { suppressLinkClick=true; e.preventDefault(); }
+            } catch (_) { /* malformed table: keep normal text selection */ }
+        }
+    }, true);
+    document.addEventListener("mouseup", e => {
+        if (cellSelection && dragCell) {
+            e.preventDefault();
+            placeCaret(cellSelection.start);
+        }
+        dragCell = null;
+    }, true);
+    function selectedText() {
+        const {table,top,bottom,left,right}=cellSelection, m=gridFor(table), seen=new Set();
+        const lines=[];
+        for(let y=top;y<=bottom;y++) {
+            const row=[];
+            for(let x=left;x<=right;x++) {
+                const c=m.grid[y][x];
+                row.push(seen.has(c)?"":c.innerText.replace(/[\t\r\n]+/g," "));
+                seen.add(c);
+            }
+            lines.push(row.join("\t"));
+        }
+        return lines.join("\n");
+    }
+    body.addEventListener("copy", e => {
+        if (!cellSelection) return;
+        e.clipboardData.setData("text/plain",selectedText()); e.preventDefault();
+    });
+    body.addEventListener("keydown", e => {
+        if (!cellSelection) return;
+        if(e.key==="Escape") { clearCellSelection(); return; }
+        if((e.ctrlKey||e.metaKey) && !e.altKey && e.key.toLowerCase()==="c") {
+            e.preventDefault(); pendingCopy=selectedText(); return;
+        }
+        if(e.key==="Delete" || e.key==="Backspace") {
+            e.preventDefault(); flush();
+            for(const cell of cellSelection.cells) cell.replaceChildren($("br"));
+            placeCaret(cellSelection.start); flush(); return;
+        }
+        if(!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length===1) clearCellSelection();
+    }, true);
+    function selectedCellsCommand(name,value) {
+        const selected=cellSelection;
+        const cellStyles={"table:cellColor":"backgroundColor","table:cellAlign":"verticalAlign",
+            "table:cellPadding":"padding","table:cellBorder":"borderWidth"};
+        if(cellStyles[name]) {
+            for(const c of selected.cells) {
+                c.style[cellStyles[name]]=(name==="table:cellPadding"||name==="table:cellBorder")?value+"px":value;
+                if(name==="table:cellBorder") c.style.borderStyle=value?"solid":"none";
+            }
+        } else if (["bold","italic","underline","strikeThrough","subscript","superscript","justifyLeft","justifyCenter","justifyRight","justifyFull","fontName","fontSize","foreColor","hiliteColor","removeFormat"].includes(name)) {
+            let targetState = null;
+            const toggle = ["bold","italic","underline","strikeThrough","subscript","superscript"].includes(name);
+            for(const c of selected.cells) {
+                const r=document.createRange(); r.selectNodeContents(c);
+                const sel=window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+                if(toggle) {
+                    if(targetState===null) targetState=!document.queryCommandState(name);
+                    if(document.queryCommandState(name)===targetState) continue;
+                }
+                document.execCommand("styleWithCSS",false,["foreColor","hiliteColor","fontName","fontSize"].includes(name));
+                document.execCommand(name,false,value??null);
+            }
+        } else return false;
+        placeCaret(selected.start);
+        return true;
+    }
+    function ruleAtCaret() {
+        if (selectedRule && body.contains(selectedRule)) return selectedRule;
+        const r=cursorRange() || savedRange;
+        if(!r) return null;
+        const n=r.startContainer;
+        if(n.nodeType===Node.ELEMENT_NODE) {
+            if(n.localName==="hr") return n;
+            const hit=n.childNodes[r.startOffset];
+            if(hit && hit.localName==="hr") return hit;
+            const prev=n.childNodes[r.startOffset-1];
+            if(r.collapsed && prev && prev.localName==="hr") return prev;
+        }
+        return null;
     }
     function addAt(model, row, column, cell) {
         const before = Array.from(row.cells).find(n => model.positions.has(n) && model.positions.get(n).c >= column);
@@ -398,6 +600,23 @@
         }
     }
 
+    function headings() {
+        return Array.from(body.querySelectorAll("h1,h2,h3,h4,h5,h6"));
+    }
+    function replaceText(find,replacement,matchCase) {
+        if(!find) throw new Error("Введите искомый текст.");
+        restoreSelection(); flush();
+        const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT,{acceptNode:n =>
+            n.parentElement.closest("script,style,textarea") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT});
+        let n, count=0;
+        const escaped=find.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+        const re=new RegExp(escaped,matchCase?"gu":"giu");
+        while((n=walker.nextNode())) {
+            const text=n.data, next=text.replace(re,()=>{++count;return replacement;});
+            if(next!==text)n.data=next;
+        }
+        flush(); return count;
+    }
     const native = new Set(["bold","italic","underline","strikeThrough","subscript","superscript",
         "justifyLeft","justifyCenter","justifyRight","justifyFull","insertOrderedList","insertUnorderedList",
         "indent","outdent","removeFormat","formatBlock","fontName","fontSize","foreColor","hiliteColor",
@@ -408,7 +627,19 @@
             restoreSelection();
             if (name === "undo" || name === "redo") { undo(name === "undo" ? -1 : 1); return {ok:true}; }
             flush();
-            if (name.startsWith("table:")) tableEdit(name.slice(6), value);
+            if (cellSelection && selectedCellsCommand(name,value)) { /* selection-specific formatting */ }
+            else if (name === "insertHorizontalRule") {
+                clearCellSelection();
+                if (!document.execCommand("insertHorizontalRule",false,null))
+                    throw new Error("Невозможно вставить разделительную линию.");
+            } else if (name === "removeHorizontalRule") {
+                const rule=ruleAtCaret();
+                if(!rule) throw new Error("Щёлкните по разделительной линии.");
+                const parent=rule.parentElement; rule.remove(); selectedRule=null; placeCaret(parent);
+            } else if (name.startsWith("table:")) {
+                if(cellSelection) { const start=cellSelection.start; clearCellSelection(); placeCaret(start); }
+                tableEdit(name.slice(6), value);
+            }
             else if (name === "pageColor") body.style.backgroundColor = value;
             else if (name.startsWith("paragraph")) paragraphStyle(name, value);
             else if (native.has(name)) {
@@ -445,8 +676,21 @@
         command,
         capture: exportDocument,
         accept: () => { flush(); baseline = history[index].xml; },
+        setDark: on => { darkPreview=Boolean(on); updateEditorStyle(); return true; },
+        jumpTo,
+        outline: () => headings().map((h,index)=>({index,level:Number(h.localName[1]),text:h.textContent.trim()})),
+        jumpHeading: index => { clearCellSelection();selectedRule=null;const h=headings()[index]; if(!h) return false; h.scrollIntoView({block:"center"});placeCaret(h);return true; },
+        replaceText,
+        takeCopy: () => { const value=pendingCopy; pendingCopy=null; return value; },
+        takeLink: () => { const value=pendingLink; pendingLink=""; return value; },
+        selectCells: (start,end) => selectCells(start,end),
         state: () => ({
             dirty: timer !== 0 || composing || history[index].xml !== baseline,
+            revision,
+            link: pendingLink,
+            rule: Boolean(ruleAtCaret()),
+            selectedCells: cellSelection ? cellSelection.cells.size : 0,
+            copy: pendingCopy,
             undo: index > 0 || timer !== 0,
             redo: index + 1 < history.length && timer === 0,
             table: Boolean(cellAtCaret()),

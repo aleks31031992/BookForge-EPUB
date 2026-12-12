@@ -1,6 +1,8 @@
 #include "book_page.h"
 
 #include <QBuffer>
+#include <QCoreApplication>
+#include <QFile>
 #include <QMultiMap>
 #include <QWebEnginePermission>
 #include <QWebEngineProfile>
@@ -76,13 +78,22 @@ void BookSchemeHandler::setDraft(const QString &entry, const QByteArray &bytes) 
 void BookSchemeHandler::requestStarted(QWebEngineUrlRequestJob *job) {
     const auto url = job->requestUrl();
     const auto path = url.path(QUrl::FullyDecoded).mid(1);
+    const bool fontAsset = !types_.contains(path) &&
+        (path == "__bookforge_assets__/GoogleSans.ttf" || path == "__bookforge_assets__/GoogleSans-Italic.ttf");
     if (url.scheme() != schemeName || url.host() != hostName || job->requestMethod() != "GET" ||
-        !types_.contains(path)) {
+        (!types_.contains(path) && !fontAsset)) {
         job->fail(QWebEngineUrlRequestJob::RequestDenied);
         return;
     }
     try {
-        auto bytes = drafts_.contains(path) ? drafts_.value(path) : EpubArchive::read(snapshot_, path);
+        QByteArray bytes;
+        if(fontAsset) {
+            QFile font(QCoreApplication::applicationDirPath()+"/fonts/"+path.section('/',-1));
+            if(!font.open(QIODevice::ReadOnly) || font.size()>8*1024*1024) {
+                job->fail(QWebEngineUrlRequestJob::UrlNotFound);return;
+            }
+            bytes=font.readAll();
+        } else bytes = drafts_.contains(path) ? drafts_.value(path) : EpubArchive::read(snapshot_, path);
         auto *buffer = new QBuffer(job);
         buffer->setData(bytes);
         buffer->open(QIODevice::ReadOnly);
@@ -95,7 +106,7 @@ void BookSchemeHandler::requestStarted(QWebEngineUrlRequestJob *job) {
         headers.insert("X-Content-Type-Options", "nosniff");
         headers.insert("Cache-Control", "no-store");
         job->setAdditionalResponseHeaders(headers);
-        job->reply(types_.value(path), buffer);
+        job->reply(fontAsset?QByteArray("font/ttf"):types_.value(path), buffer);
     } catch (const std::exception &) {
         job->fail(QWebEngineUrlRequestJob::UrlNotFound);
     }

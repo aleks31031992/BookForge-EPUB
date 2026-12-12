@@ -8,6 +8,7 @@
 #include <QXmlStreamReader>
 #include <QUrl>
 #include <QSaveFile>
+#include <QStringDecoder>
 #include <QTemporaryDir>
 #include <algorithm>
 #include <array>
@@ -220,10 +221,16 @@ void EpubArchive::save(const QString &source, const QString &destination,
         const auto book = inspect(source);
         auto archive = openZip(staging, 0);
         for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
-            const auto allowed = std::any_of(book.resources.cbegin(), book.resources.cend(),
-                [&](const EpubResource &r) { return r.editable() && r.archivePath == it.key(); });
-            if (!allowed) throw std::runtime_error("Only XHTML manifest chapters can be written");
-            validateXhtml(it.value());
+            const auto allowed = std::find_if(book.resources.cbegin(), book.resources.cend(),
+                [&](const EpubResource &r) { return r.sourceEditable() && r.archivePath == it.key(); });
+            if (allowed == book.resources.cend()) throw std::runtime_error("Only XHTML and CSS manifest files can be written");
+            if (allowed->editable()) validateXhtml(it.value());
+            else {
+                QStringDecoder decoder(QStringDecoder::Utf8);
+                const QString decoded = decoder.decode(it.value());
+                if (it.value().size() > kMaxXmlBytes || decoder.hasError() || decoded.contains(QChar(0)))
+                    throw std::runtime_error("CSS must be valid UTF-8 and at most 16 MiB");
+            }
             auto name = it.key().toUtf8();
             const auto index = zip_name_locate(archive.get(), name.constData(), 0);
             if (index < 0) throw std::runtime_error("Changed chapter is missing from archive");

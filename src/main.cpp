@@ -2,6 +2,9 @@
 #include "editor/book_page.h"
 
 #include <QApplication>
+#include <QFile>
+#include <QIcon>
+#include <QPixmap>
 
 int main(int argc, char *argv[]) {
     BookSchemeHandler::registerScheme();
@@ -9,6 +12,12 @@ int main(int argc, char *argv[]) {
     QApplication::setApplicationName("BookForge EPUB");
     QApplication::setOrganizationName("BookForge");
 
+    QFile iconData(":/branding/bookforge.png.b64");
+    if (iconData.open(QIODevice::ReadOnly)) {
+        QPixmap logo;
+        if (logo.loadFromData(QByteArray::fromBase64(iconData.readAll()),"PNG"))
+            app.setWindowIcon(QIcon(logo));
+    }
     MainWindow window;
     window.show();
     if (argc > 1) {

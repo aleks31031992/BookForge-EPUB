@@ -2,7 +2,15 @@
 
 Free desktop visual EPUB editor for Windows x64 and Linux x64, built with C++20 and Qt 6. [Russian](README.md)
 
-## Version 0.2.0 — visual editing
+## Version 0.3.0 — editor workspace
+
+- F4 switches a syntax-highlighted source dock. Apply validated XHTML edits or CSS changes; visual editing pauses while editing source to avoid conflicts.
+- Internal hyperlinks navigate across chapters and anchors. External links remain blocked.
+- Persistent light/dark/system theme, optional dark editor canvas, grouped icon toolbars, settings and original app icon.
+- Rectangular table cell selection (drag, Ctrl-click, Shift-click), scoped formatting and plain TSV copy/paste.
+- Horizontal rules, heading outline, chapter text replacement and Google Sans local preview fonts (Windows installer; no font embedding in EPUB yet).
+
+## Visual editing
 
 Open a book, choose a chapter in the tree and edit the XHTML directly in the central visual editor. Local EPUB styles and images are rendered without network access.
 
@@ -11,7 +19,7 @@ Open a book, choose a chapter in the tree and edit the XHTML directly in the cen
 - Visual table editing: insert/delete tables, rows/columns, merge adjacent cells, split, toggle header cells, background, vertical alignment, padding and border.
 - Session drafts across chapter navigation; Ctrl+S offers a separate edited EPUB on first save. Changed XHTML is validated and untouched ZIP members' raw compressed bytes are verified before atomic replacement.
 
-Development software: use copies until the installer is verified. Valid XHTML chapters up to 16 MiB are supported. Some complex table layouts cannot be structurally edited. Edited markup may be normalized. Signed EPUBs and encrypted chapters cannot be edited/saved; DRM, global stylesheet editing, structural/metadata editing, resource insertion, formatted paste, scripting and AI Hub remain future work.
+Development software: use copies until the installer is verified. Valid XHTML chapters up to 16 MiB are supported. Some complex table layouts cannot be structurally edited. Edited markup may be normalized. Signed EPUBs and encrypted chapters cannot be edited/saved; DRM, global visual stylesheet designer, structural/metadata editing, resource insertion, formatted paste, scripting and AI Hub remain future work.
 
 ## Build
 

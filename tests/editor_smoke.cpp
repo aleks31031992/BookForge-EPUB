@@ -1,4 +1,5 @@
 #include "../src/editor/book_page.h"
+#include "../src/app/main_window.h"
 #include "../src/epub/epub_archive.h"
 
 #include <QApplication>
@@ -7,6 +8,14 @@
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QDockWidget>
+#include <QPlainTextEdit>
+#include <QTextDocument>
+#include <QPushButton>
+#include <QAction>
+#include <QElapsedTimer>
+#include <QThread>
+#include <functional>
 #include <QVariant>
 #include <QWebEngineProfile>
 #include <QWebEngineScript>
@@ -51,6 +60,15 @@ void run(BookPage &page, const QString &cmd) {
     const auto response = eval(page, cmd).toMap();
     if (!response.value("ok").toBool())
         throw std::runtime_error(response.value("error", "Editor command did not respond").toString().toStdString());
+}
+void waitFor(const std::function<bool()> &predicate,const char *message) {
+    QElapsedTimer time;time.start();
+    while(time.elapsed()<25000) {
+        QCoreApplication::processEvents();
+        if(predicate())return;
+        QThread::msleep(25);
+    }
+    require(false,message);
 }
 void fixture(const QString &path) {
     const QList<QPair<QByteArray, QByteArray>> entries{
@@ -126,14 +144,42 @@ int main(int argc, char **argv) {
         run(*page, "BookForge.command('table:colAfter')");
         require(eval(*page, "document.getElementById('t').rows.length").toInt() == 3, "Row insert failed");
         require(eval(*page, "document.getElementById('t').rows[0].cells.length").toInt() == 3, "Column insert failed");
+        // A mouse drag down the third column must select only that column.
+        require(eval(*page,R"JS((()=>{const t=document.getElementById('t');
+            const first=t.rows[0].cells[2],last=t.rows[2].cells[2];
+            first.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,buttons:1}));
+            last.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,buttons:1}));
+            last.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
+            return BookForge.state().selectedCells===3 && getSelection().isCollapsed})())JS").toBool(),"Rectangular drag selection failed");
+        run(*page,"BookForge.command('table:cellColor','#112233')");
+        require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].style.backgroundColor==='rgb(17, 34, 51)' && r.cells[0].style.backgroundColor!=='rgb(17, 34, 51)' && r.cells[1].style.backgroundColor!=='rgb(17, 34, 51)'))JS").toBool(),"Column format spilled outside selected cells");
+        require(eval(*page,"BookForge.jumpTo('last')").toBool(),"Anchor jump failed");
+        // Explicit click on an internal hyperlink emits a relative EPUB target, not external navigation.
+        require(eval(*page,R"JS((()=>{const a=document.querySelector('#anchor a');
+            getSelection().collapse(a.firstChild,0);
+            a.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,buttons:1}));
+            a.dispatchEvent(new MouseEvent('click',{bubbles:true,button:0}));
+            return BookForge.takeLink()})())JS").toString()=="chapter2.xhtml#target","Internal link target was not emitted");
+        require(eval(*page,"BookForge.jumpTo('last')").toBool(),"Anchor reopen failed");
+        run(*page,"BookForge.command('insertHorizontalRule')");
+        require(eval(*page,"!!document.querySelector('hr')").toBool(),"Horizontal rule was not inserted");
+        require(eval(*page,R"JS((()=>{document.querySelector('hr').dispatchEvent(new MouseEvent('click',{bubbles:true,button:0}));return BookForge.state().rule})())JS").toBool(),"Horizontal rule selection failed");
+        run(*page,"BookForge.command('removeHorizontalRule')");
+        require(!eval(*page,"!!document.querySelector('hr')").toBool(),"Horizontal rule was not removed");
+        require(eval(*page,"BookForge.setDark(true)").toBool(),"Dark preview failed");
+        require(eval(*page,"BookForge.jumpTo('formula')").toBool(),"Return to formula failed");
+        run(*page,"BookForge.command('justifyCenter')");
         run(*page, "BookForge.command('pageColor','#f5f1e9')");
         const auto captured = eval(*page, "BookForge.capture()").toMap();
         require(captured.value("ok").toBool() && captured.value("changed").toBool(), "Capture failed");
         const auto edited = captured.value("xml").toString().toUtf8();
         EpubArchive::validateXhtml(edited);
         require(edited.contains("epub:type=\"chapter\"") && edited.contains("chapter2.xhtml#target"), "Semantics lost");
-        require(!edited.contains("contenteditable=\"true\"") && !edited.contains("outline: 1px dashed"), "Editor hints leaked");
-        EpubArchive::save(source, target, {{entry, edited}});
+        require(!edited.contains("contenteditable=\"true\"") && !edited.contains("outline: 1px dashed") && !edited.contains("__bookforge_assets__") && !edited.contains("color-scheme: dark"), "Editor hints leaked");
+        const QByteArray css=".formula { color: rgb(10, 20, 31); }";
+        const QString cssPath=book.resources[2].archivePath;
+        EpubArchive::save(source, target, {{entry, edited},{cssPath,css}});
+        require(EpubArchive::read(target,cssPath)==css,"CSS source did not round-trip");
         require(EpubArchive::read(source, entry) == firstOriginal, "Original file was modified");
         require(EpubArchive::read(target, book.resources[1].archivePath) == untouched, "Untouched chapter changed");
         require(EpubArchive::read(target, entry) == edited, "Edited chapter did not round-trip");
@@ -146,7 +192,33 @@ int main(int argc, char **argv) {
         try { EpubArchive::save(source, target, {{entry,"<bad>"}}); }
         catch (const std::exception &) { rejected = true; }
         require(rejected && EpubArchive::read(target,entry)==edited, "Invalid XHTML damaged destination");
-        qInfo("EPUB visual editing and preservation smoke test passed");
+        // Test the actual workspace dock and navigation, not only isolated editor JS.
+        {
+            MainWindow window; window.show(); window.openEpub(source);
+            auto *web=window.findChild<QWebEngineView*>();
+            auto *dock=window.findChild<QDockWidget*>("sourceDock");
+            auto *code=window.findChild<QPlainTextEdit*>("sourceEditor");
+            auto *edit=window.findChild<QPushButton*>("editSource");
+            auto *apply=window.findChild<QPushButton*>("applySource");
+            require(web&&dock&&code&&edit&&apply,"Workspace source controls missing");
+            auto *workspacePage=static_cast<BookPage*>(web->page());
+            waitFor([&]{return eval(*workspacePage,"typeof BookForge!=='undefined'").toBool()&&edit->isEnabled();},"Workspace chapter not ready");
+            dock->show();
+            waitFor([&]{return code->toPlainText().contains("NAD+");},"Source dock did not show current XHTML");
+            edit->click();
+            waitFor([&]{return !code->isReadOnly();},"Source editor not enabled");
+            auto newCode=code->toPlainText();newCode.replace("NAD+","NAD edited");
+            code->setPlainText(newCode);code->document()->setModified(true);
+            apply->click();
+            waitFor([&]{return eval(*workspacePage,"typeof BookForge!=='undefined' && document.body.textContent.includes('NAD edited')").toBool()&&edit->isEnabled();},"Source edit did not update visual document");
+            require(eval(*workspacePage,R"JS((()=>{const a=document.querySelector('#anchor a');getSelection().collapse(a.firstChild,0);a.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,buttons:1}));a.dispatchEvent(new MouseEvent('click',{bubbles:true,button:0}));return true})())JS").toBool(),"Unable to click link");
+            waitFor([&]{return workspacePage->url().path().endsWith("chapter2.xhtml")&&eval(*workspacePage,"typeof BookForge!=='undefined' && !!document.getElementById('target')").toBool();},"Internal chapter link did not navigate");
+            auto *back=window.findChild<QAction*>("backLink");
+            require(back&&back->isEnabled(),"Missing navigation back action");back->trigger();
+            waitFor([&]{return workspacePage->url().path().endsWith("chapter 1.xhtml")&&eval(*workspacePage,"typeof BookForge!=='undefined' && document.body.textContent.includes('NAD edited')").toBool();},"Navigation lost source draft");
+            // Destroy directly: this test intentionally does not save the workspace draft.
+        }
+        qInfo("EPUB visual editing, workspace and preservation smoke test passed");
         return 0;
     } catch (const std::exception &e) {
         qCritical("%s", e.what());
