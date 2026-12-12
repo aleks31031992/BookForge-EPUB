@@ -3,6 +3,8 @@ name: Windows x64 installer
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -20,6 +22,7 @@ jobs:
         with:
           version: '6.10.3'
           arch: win64_msvc2022_64
+          modules: qtwebengine qtwebchannel qtpositioning
           cache: true
 
       - name: Install libzip
@@ -37,6 +40,13 @@ jobs:
       - name: Build release
         run: cmake --build build --config Release --parallel
 
+      - name: Test visual editor and EPUB round trip
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:QT_ROOT_DIR/bin;$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin;$env:PATH"
+          $env:QTWEBENGINE_CHROMIUM_FLAGS = "--disable-gpu"
+          ctest --test-dir build -C Release --output-on-failure
+
       - name: Bundle runtime dependencies
         shell: pwsh
         run: |
@@ -44,8 +54,30 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           Copy-Item 'build/Release/BookForgeEPUB.exe' $dist
           & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --compiler-runtime --dir $dist "$dist/BookForgeEPUB.exe"
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
+          if (-not (Get-ChildItem -Path $dist -Recurse -Filter 'QtWebEngineProcess.exe')) { throw "Qt WebEngine runtime missing" }
           $vcpkgBin = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows/bin'
           Get-ChildItem -LiteralPath $vcpkgBin -Filter '*.dll' -File | Copy-Item -Destination $dist -Force
+
+      - name: Bundle Google Sans (OFL)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fontDir = Join-Path $env:GITHUB_WORKSPACE 'dist/fonts'
+          New-Item -ItemType Directory -Force -Path $fontDir | Out-Null
+          $base = 'https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/googlesans'
+          $items = @(
+            @{ source = 'GoogleSans%5BGRAD%2Copsz%2Cwght%5D.ttf'; dest = 'GoogleSans.ttf'; blob = 'a5e76cc713206f1cfe9a7fc31cc1b6f035034d81' },
+            @{ source = 'GoogleSans-Italic%5BGRAD%2Copsz%2Cwght%5D.ttf'; dest = 'GoogleSans-Italic.ttf'; blob = '251bc21aa4c958e63fa192e685396fb810625090' },
+            @{ source = 'OFL.txt'; dest = 'OFL-Google-Sans.txt'; blob = '035131accc0d7bc0ec5880f906800ebe1b1f854f' },
+            @{ source = 'TRADEMARKS.md'; dest = 'TRADEMARKS-Google-Sans.md'; blob = '621fbbd85d6e346f46b0ef4f0658d3cfba7e3f80' }
+          )
+          foreach ($item in $items) {
+            $path = Join-Path $fontDir $item.dest
+            Invoke-WebRequest -Uri "$base/$($item.source)" -OutFile $path
+            $actual = git hash-object --no-filters -- $path
+            if ($LASTEXITCODE -ne 0 -or $actual.Trim() -ne $item.blob) { throw "Google Sans asset checksum mismatch: $($item.dest)" }
+          }
 
       - name: Build installer
         shell: pwsh

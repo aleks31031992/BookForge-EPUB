@@ -1,5 +1,5 @@
 #define AppName "BookForge EPUB"
-#define AppVersion "0.1.0"
+#define AppVersion "0.3.0"
 
 [Setup]
 AppId={{2F97C2D6-5B0A-4E4C-8E8C-5D00F45D6CB8}
@@ -16,6 +16,7 @@ OutputBaseFilename=BookForge-EPUB-Setup-x64
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\build\bookforge.ico
 UninstallDisplayIcon={app}\BookForgeEPUB.exe
 
 [Languages]
@@ -33,4 +34,3 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\BookForgeEPUB.exe"; Tasks: de
 
 [Run]
 Filename: "{app}\BookForgeEPUB.exe"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
-
