@@ -235,6 +235,7 @@ void MainWindow::showElementMenu(const QPoint &position){
         [g=QPointer<MainWindow>(this),token,screen](const QVariant &v){
         if(!g||token!=g->generation_||g->busy_||!g->ready_)return;auto *self=g.data();const auto m=v.toMap();if(m.isEmpty())return;
         QMenu menu(self);const auto tag=m.value("tag").toString();menu.addSection(QString("<%1>").arg(tag));
+        menu.addAction(self->tr("Редактировать текущий стиль…"),self,[self,m]{self->editCurrentStyle(m.value("styleTarget").toMap());});
         auto from=[self](QMenu *target,const QString &id){if(auto *action=self->actions_.value(id)){auto *copy=target->addAction(action->icon(),action->text());QObject::connect(copy,&QAction::triggered,self,[self,action,id]{if(action->isEnabled())action->trigger();else if(id.startsWith("table:")&&id!="table:cellColor"&&id!="table:cellPadding"&&id!="table:cellBorder")self->command(id);});copy->setEnabled(action->isEnabled()||id.startsWith("table:"));}};
         auto direct=[self](QMenu *target,const QString &label,const QString &command,const QVariant &value=QVariant()){target->addAction(label,self,[self,command,value]{self->command(command,value);});};
         if(m.value("table").toBool()){

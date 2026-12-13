@@ -16,6 +16,7 @@ public:
     explicit StylePanel(Apply apply,ApplyGlobal global,QWidget *parent=nullptr);
     void selectRule(const QString &selector);
     void selectFile(const QString &path);
+    bool editRuleAt(const QString &path,int index);
     void setFiles(const QMap<QString,QString>& files);
     bool pending() const {return dirty_;}
     bool confirmDiscard();

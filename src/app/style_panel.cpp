@@ -44,8 +44,8 @@ StylePanel::StylePanel(Apply apply,ApplyGlobal global,QWidget *parent):QWidget(p
     auto *layout=new QVBoxLayout(this);layout->setContentsMargins(8,8,8,8);
     auto *form=new QFormLayout;
     filesBox_=new QComboBox(this);filesBox_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);filesBox_->setMinimumContentsLength(18);
-    rulesBox_=new QComboBox(this);rulesBox_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);rulesBox_->setMinimumContentsLength(18);
-    selector_=new QLineEdit(this);selector_->setPlaceholderText("p.note, h1, .chapter");
+    rulesBox_=new QComboBox(this);rulesBox_->setObjectName("cssRulesBox");rulesBox_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);rulesBox_->setMinimumContentsLength(18);
+    selector_=new QLineEdit(this);selector_->setObjectName("cssSelector");selector_->setPlaceholderText("p.note, h1, .chapter");
     form->addRow(tr("Таблица CSS"),filesBox_);form->addRow(tr("Правило"),rulesBox_);form->addRow(tr("Селектор"),selector_);layout->addLayout(form);
     auto *ruleButtons=new QHBoxLayout;auto *addRule=new QPushButton(tr("+ Правило"),this);deleteButton_=new QPushButton(tr("Удалить правило"),this);
     auto *named=new QPushButton(tr("+ Свой стиль"),this);ruleButtons->addWidget(named);ruleButtons->addWidget(addRule);ruleButtons->addWidget(deleteButton_);layout->addLayout(ruleButtons);
@@ -86,14 +86,26 @@ bool StylePanel::confirmDiscard(){
     dirty_=false;return true;
 }
 void StylePanel::setFiles(const QMap<QString,QString>& files){
-    const auto oldPath=path_;const auto oldSelector=selector_->text();files_=files;dirty_=false;
+    const auto oldPath=path_;const auto oldSelector=selector_->text();const int oldIndex=ruleIndex_;files_=files;dirty_=false;
     QSignalBlocker blocker(filesBox_);filesBox_->clear();filesBox_->addItems(files_.keys());
     int i=filesBox_->findText(oldPath);if(i<0&&filesBox_->count())i=0;
     filesBox_->setCurrentIndex(i);loadFile(i);
-    const int r=rulesBox_->findText(oldSelector);if(r>=0){rulesBox_->setCurrentIndex(r);loadRule(r);}
+    const int r=path_==oldPath&&oldIndex>=0&&oldIndex<rules_.size()&&rules_.at(oldIndex).selector==oldSelector?oldIndex:rulesBox_->findText(oldSelector);
+    if(r>=0){rulesBox_->setCurrentIndex(r);loadRule(r);}
 }
 void StylePanel::selectFile(const QString &path){const int i=filesBox_->findText(path);if(i>=0){filesBox_->setCurrentIndex(i);loadFile(i);}}
 void StylePanel::selectRule(const QString &selector){const int i=rulesBox_->findText(selector);if(i>=0){rulesBox_->setCurrentIndex(i);loadRule(i);}}
+bool StylePanel::editRuleAt(const QString &path,int index){
+    const int file=filesBox_->findText(path);
+    if(file<0||!confirmDiscard())return false;
+    selectFile(path);
+    if(index<0||index>=rules_.size()||!rules_[index].editable)return false;
+    rulesBox_->setCurrentIndex(index);loadRule(index);
+    // Contextual editing modifies the original shared rule in place; do not
+    // silently create a separate !important override in the global stylesheet.
+    wholeBook_->setChecked(false);
+    selector_->setFocus();return true;
+}
 void StylePanel::loadFile(int index){
     fileIndex_=index;path_=index>=0?filesBox_->itemText(index):QString();css_=files_.value(path_);rules_.clear();
     QSignalBlocker blocker(rulesBox_);rulesBox_->clear();

@@ -131,6 +131,7 @@ private:
     void editMetadata();
     void validateBook();
     void refreshStyles();
+    void editCurrentStyle(const QVariantMap &target={});
     void applyStyle(const QString &path,const QString &before,const QString &after);
     void updateTextStyles(const QVariantMap &info);
     QComboBox *blockStyleClass_=nullptr,*inlineStyleClass_=nullptr;

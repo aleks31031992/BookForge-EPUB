@@ -127,6 +127,11 @@ void MainWindow::buildWorkspaceTools(QMenu *file,QMenu *edit,QMenu *view,QToolBa
     auto *picture=bookMenu->addAction(tr("Вставить изображение…"),this,&MainWindow::insertPicture);actions_["insertPicture"]=picture;addIconAction("image",picture);formatBar_->addAction(picture);
     textStyleBar_=new QToolBar(tr("Свойства текста"),this);textStyleBar_->setObjectName("textStyleBar");textStyleBar_->setMovable(false);addToolBarBreak();addToolBar(textStyleBar_);
     textStyleInfo_=new QLabel(textStyleBar_);textStyleBar_->addWidget(textStyleInfo_);
+    auto *editCurrent=new QPushButton(tr("Редактировать текущий стиль…"),textStyleBar_);
+    editCurrent->setObjectName("editCurrentStyle");editCurrent->setToolTip(tr("Открыть CSS-правило выбранного элемента (Ctrl+Shift+E)"));
+    textStyleBar_->addWidget(editCurrent);connect(editCurrent,&QPushButton::clicked,this,[this]{editCurrentStyle();});
+    auto *currentStyleAction=bookMenu->addAction(tr("Редактировать текущий стиль…"),QKeySequence("Ctrl+Shift+E"),this,[this]{editCurrentStyle();});
+    actions_["editCurrentStyle"]=currentStyleAction;
     auto classBox=[this](const QString &label){textStyleBar_->addWidget(new QLabel(label,textStyleBar_));auto *box=new QComboBox(textStyleBar_);box->setEditable(true);box->setMinimumWidth(125);box->setMaximumWidth(220);textStyleBar_->addWidget(box);return box;};
     blockStyleClass_=classBox(tr("Абзац:"));inlineStyleClass_=classBox(tr("Текст:"));
     auto button=[this](const QString &label,const QString &cmd,QComboBox *box){auto *b=new QPushButton(label,textStyleBar_);textStyleBar_->addWidget(b);connect(b,&QPushButton::clicked,this,[this,cmd,box]{command(cmd,box->currentText());});};
@@ -268,6 +273,66 @@ void MainWindow::refreshStyles(){
     for(auto *box:{blockStyleClass_,inlineStyleClass_})if(box){QSignalBlocker blocker(box);const auto current=box->currentText();box->clear();box->addItem(QString());box->addItems(classes);box->setCurrentText(current);}
     if(family_){const QRegularExpression fontFace(R"(@font-face\s*\{[^}]*?font-family\s*:\s*([^;{}]+))",QRegularExpression::CaseInsensitiveOption);for(const auto &css:files){auto it=fontFace.globalMatch(css);while(it.hasNext()){auto name=it.next().captured(1).trimmed();name.remove('"');name.remove('\'');if(!name.isEmpty()&&family_->findText(name)<0)family_->addItem(name);}}}
 }
+void MainWindow::editCurrentStyle(const QVariantMap &target){
+    if(!ready_||busy_||sourceEditing_||rendererLost_||!stylesPanel_)return;
+    // Read the current draft versions, keeping the source indices intact even
+    // when a stylesheet contains repeated selector names.
+    QJsonObject files;QMap<QString,QList<BookTools::CssRule>> parsed;QMap<QString,QString> text;
+    for(const auto &r:book_.resources)if(r.mediaType=="text/css"){
+        try{
+            const auto css=BookTools::decodeText(resourceBytes(r.archivePath));const auto rules=BookTools::cssRules(css);
+            QJsonArray selectors;for(const auto &rule:rules)selectors.append(rule.selector);
+            files.insert(r.archivePath,selectors);parsed.insert(r.archivePath,rules);text.insert(r.archivePath,css);
+        }catch(...){/* malformed CSS remains accessible in code */}
+    }
+    const auto args=QJsonDocument(QJsonArray{files,QJsonObject::fromVariantMap(target)}).toJson(QJsonDocument::Compact);
+    const auto token=generation_;
+    page_->runJavaScript("BookForge.currentStyleRules(..."+QString::fromUtf8(args)+")",world,
+        [g=QPointer<MainWindow>(this),token,parsed,text](const QVariant &v){
+        if(!g||token!=g->generation_||!g->ready_||g->busy_||g->sourceEditing_)return;
+        struct Candidate{QString path;int index,distance;bool named;QString label;};QList<Candidate> matches;
+        for(const auto &item:v.toList()){
+            const auto m=item.toMap();const auto path=m.value("path").toString();
+            const int i=m.value("index",-1).toInt();
+            const auto rules=parsed.constFind(path);
+            if(rules==parsed.cend()||i<0||i>=rules->size()||!rules->at(i).editable)continue;
+            const auto &rule=rules->at(i);const auto css=text.value(path);
+            const int line=css.left(rule.start).count('\n')+1;
+            matches.append({path,i,m.value("distance").toInt(),m.value("named").toBool(),
+                QString("%1 — %2:%3").arg(rule.selector,path).arg(line)});
+        }
+        if(matches.isEmpty()){
+            QMessageBox::information(g.data(),g->tr("Текущий стиль"),g->tr("Для выбранного элемента не найдено активное правило в CSS-файлах книги. Локальный атрибут style можно изменить кнопкой «Локальный CSS…», а встроенные в XHTML правила — в коде."));
+            return;
+        }
+        // Prefer a named style nearest to the selected element. If several
+        // rules are equally plausible, allow the user to choose by file/line.
+        int selected=0;QList<int> preferred;int bestDistance=100000;
+        const bool named=std::any_of(matches.cbegin(),matches.cend(),[](const Candidate &c){return c.named;});
+        for(int i=0;i<matches.size();++i){
+            const auto &c=matches.at(i);if(named&&!c.named)continue;
+            if(c.distance<bestDistance){bestDistance=c.distance;preferred.clear();}
+            if(c.distance==bestDistance)preferred.append(i);
+        }
+        if(preferred.size()==1)selected=preferred.first();
+        else{
+            QStringList choices;for(const auto &c:matches)choices.append(c.label);
+            bool ok=false;const auto chosen=QInputDialog::getItem(g.data(),g->tr("Редактировать текущий стиль"),g->tr("Выберите подходящее правило (селектор — файл:строка):"),choices,preferred.isEmpty()?0:preferred.first(),false,&ok);
+            if(!ok)return;selected=choices.indexOf(chosen);if(selected<0)return;
+        }
+        if(token!=g->generation_||g->busy_||g->sourceEditing_)return;
+        const auto c=matches.at(selected);
+        try{
+            if(BookTools::decodeText(g->resourceBytes(c.path))!=text.value(c.path)){
+                g->showError(g->tr("CSS изменился. Откройте текущий стиль ещё раз."));return;
+            }
+        }catch(const std::exception &e){g->showError(QString::fromUtf8(e.what()));return;}
+        if(!g->stylesPanel_->confirmDiscard())return;
+        g->refreshStyles();
+        if(!g->stylesPanel_->editRuleAt(c.path,c.index))return;
+        g->stylesDock_->setFloating(true);g->stylesDock_->show();g->stylesDock_->raise();g->stylesDock_->activateWindow();
+    });
+}
 void MainWindow::updateTextStyles(const QVariantMap &info){
     if(!textStyleBar_)return;
     textStyleBar_->setVisible(!info.value("tag").toString().isEmpty());
@@ -285,6 +350,7 @@ void MainWindow::applyStyle(const QString &path,const QString &before,const QStr
             if(BookTools::decodeText(resourceBytes(path))!=before)throw std::runtime_error("CSS changed in another panel; reopen this rule");
             const auto data=BookTools::encodeText(after,false);
             if(before!=after){drafts_[path]=data;handler_->setDraft(path,data);unsaved_=true;}
+            pendingSourceElement_=visualSourceTarget_;if(!pendingSourceElement_.isEmpty())pendingSourceElement_["select"]=false;
             refreshStyles();resetSearch();loadResource(currentItem_);
             statusBar()->showMessage(tr("Стиль применён. Сохраните EPUB."),5000);
         }catch(const std::exception &e){showError(QString::fromUtf8(e.what()));}

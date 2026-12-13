@@ -4,6 +4,7 @@
 #include "../src/epub/book_tools.h"
 #include "../src/epub/book_structure.h"
 #include <QTabBar>
+#include <QTableWidget>
 
 #include <QApplication>
 #include <QEventLoop>
@@ -91,7 +92,7 @@ void fixture(const QString &path) {
         {"OPS/text/chapter 1.xhtml", R"(<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter</title><link rel="stylesheet" href="../styles/style.css"/><script>document.documentElement.setAttribute('data-executed','yes');</script></head><body><section epub:type="chapter"><p id="formula" class="formula">H2O and NAD+</p><p id="cross">A <em>bold</em> word 42</p><p id="anchor">A <a href="chapter2.xhtml#target">link</a>.</p><table id="t"><tbody><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></tbody></table><p id="last">End</p></section></body></html>)"},
         {"OPS/text/chapter2.xhtml", R"(<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Untouched</title></head><body><p id="target">Second chapter</p><p><a href="chapter%201.xhtml#anchor">Back</a></p><div style="height: 3600px"></div><p id="undo-target">Undo viewport test</p><div style="height: 2000px"></div><p id="undo-second">Second undo location</p><div style="height: 1000px"></div></body></html>)"},
-        {"OPS/styles/style.css", ".formula { color: rgb(10, 20, 30); }"}
+        {"OPS/styles/style.css", "p { line-height: 1.2; }\n.formula { color: rgb(10, 20, 30); }\n@media not all { .formula { color: black; } }\n.unused { color: red; }"}
     };
     // The temporary path created by Qt is ASCII on CI.
     int err = 0;
@@ -228,6 +229,11 @@ int main(int argc, char **argv) {
         require(eval(*page, editor).toBool(), "Editor initialization failed");
         require(!eval(*page, "BookForge.capture().changed").toBool(), "Unedited document marked dirty");
         require(eval(*page,"BookForge.jumpTo('formula')").toBool(),"Cannot select paragraph for formatting");
+        require(eval(*page,R"JS((()=>{
+            const rules=BookForge.currentStyleRules({"OPS/styles/style.css":["p",".formula",".formula",".unused"],"OPS/styles/unused.css":[".formula"]});
+            return rules.length===2&&rules.some(r=>r.index===1&&r.named&&r.distance===0)&&rules.some(r=>r.index===0&&!r.named)&&!rules.some(r=>r.index===2||r.path.includes("unused"));
+        })())JS").toBool(),"Current style did not resolve active rules or confused repeated/inactive selectors");
+        require(!eval(*page,"BookForge.capture().changed").toBool(),"Opening styles changed the XHTML");
         run(*page,"BookForge.command('paragraphBorder',{style:'solid',width:1.5,radius:5,padding:4,color:'#123456'})");
         require(eval(*page,"document.getElementById('formula').style.borderRadius==='5pt'").toBool(),"Paragraph radius missing");
         run(*page,"BookForge.command('undo')");
@@ -398,6 +404,19 @@ int main(int argc, char **argv) {
             auto *regex=window.findChild<QCheckBox*>("searchRegex");auto *results=window.findChild<QListWidget*>("searchResults");
             auto *findAll=window.findChild<QPushButton*>("findAll");auto *findNext=window.findChild<QPushButton*>("findNext");
             require(search&&styles&&pattern&&scope&&regex&&results&&findAll&&findNext,"Workspace tools missing");
+            auto *currentStyle=window.findChild<QPushButton*>("editCurrentStyle");
+            auto *cssSelector=window.findChild<QLineEdit*>("cssSelector");
+            auto *cssRuleBox=window.findChild<QComboBox*>("cssRulesBox");
+            auto *cssProps=window.findChild<QTableWidget*>("cssProperties");
+            auto *applyCss=window.findChild<QPushButton*>("applyCssRule");
+            require(currentStyle&&cssSelector&&cssRuleBox&&cssProps&&applyCss,"Current-style controls missing");
+            require(eval(*workspacePage,"BookForge.jumpTo('formula')").toBool(),"Cannot select styled paragraph");
+            currentStyle->click();
+            waitFor([&]{return styles->isVisible()&&cssSelector->text()==".formula"&&cssRuleBox->currentIndex()==1;},"Current style did not open the correct CSS rule");
+            require(cssProps->rowCount()==1&&cssProps->item(0,1),"Wrong CSS properties opened");
+            cssProps->item(0,1)->setText("rgb(40, 50, 60)");applyCss->click();
+            waitFor([&]{return web->isEnabled()&&eval(*workspacePage,"getComputedStyle(document.getElementById('formula')).color").toString()=="rgb(40, 50, 60)";},"Current style did not update the selected rule");
+            styles->hide();
             window.activateWindow();web->setFocus();search->trigger();
             auto *mode=window.findChild<QComboBox*>("searchMode");require(mode,"Search mode missing");
             mode->setCurrentIndex(0);pattern->setText("bold\\s+word\\s+\\d+");regex->setChecked(true);findNext->click();

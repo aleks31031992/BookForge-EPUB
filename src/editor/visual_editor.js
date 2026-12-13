@@ -999,6 +999,94 @@
         return {tag:b?.localName||e?.localName||"",inlineTag:i?.localName||"",blockClass:b?.getAttribute("class")||"",inlineClass:i?.getAttribute("class")||"",
             blockStyle:b?.getAttribute("style")||"",inlineStyle:i?.getAttribute("style")||"",inlineId:i?.id||""};
     }
+    // Resolve the actual rules of the loaded chapter, rather than guessing from
+    // a class name in a different (possibly unused) stylesheet. Source indices
+    // disambiguate repeated selectors, including rules inside @media.
+    function currentStyleRules(files,target){
+        let e;
+        if(target&&Array.isArray(target.path)){
+            e=body;for(const index of target.path){e=e.children[index];if(!e)return [];}
+            if(e.localName!==target.tag)return [];
+        }else{
+            const mark=sourceTarget();
+            e=body;for(const index of mark.path||[]){e=e.children[index];if(!e)return [];}
+            if(!mark.tag)return [];
+        }
+        const ancestors=[];for(let n=e;n;n=n.parentElement)ancestors.push(n);
+        const sheets=new Map(), visited=new Set(), visitedSheets=new Set();
+        function pathOf(href){
+            try{const u=new URL(href);return u.protocol==="bookforge:"&&u.hostname==="book"?decodeURIComponent(u.pathname.slice(1)):"";}catch{return "";}
+        }
+        const mediaActive=m=>!m||!m.mediaText||matchMedia(m.mediaText).matches;
+        function scanSheet(sheet,active){
+            if(!sheet||sheet.ownerNode===originalStyle||sheet.disabled||!active||!mediaActive(sheet.media)||visitedSheets.has(sheet))return;
+            visitedSheets.add(sheet);
+            // The same file may be linked or imported more than once; retain
+            // only one mapping to its source rules.
+            const path=pathOf(sheet.href);
+            const known=path&&Object.hasOwn(files,path);
+            if(known&&visited.has(path))return;
+            if(known)visited.add(path);
+            const rules=[];
+            function walk(list,on){
+                for(const rule of list){
+                    if(rule.type===CSSRule.IMPORT_RULE){
+                        scanSheet(rule.styleSheet,on&&mediaActive(rule.media)&&(!rule.supportsText||CSS.supports(rule.supportsText)));
+                    }else if(typeof rule.selectorText==="string"&&rule.style){
+                        rules.push({selector:rule.selectorText,on});
+                    }else if(rule.cssRules){
+                        // Container queries are context-dependent; do not offer
+                        // them as active automatically. Their rules still count
+                        // for the source occurrence mapping.
+                        const kind=rule.constructor.name;
+                        walk(rule.cssRules,on&&(kind==="CSSMediaRule"?mediaActive(rule.media):kind==="CSSSupportsRule"?CSS.supports(rule.conditionText):kind==="CSSLayerBlockRule"));
+                    }
+                }
+            }
+            try{walk(sheet.cssRules,true);if(known)sheets.set(path,rules);}catch{/* inaccessible sheet */}
+        }
+        for(const sheet of document.styleSheets)scanSheet(sheet,true);
+        const out=[], probe=new CSSStyleSheet();
+        for(const [path,rules] of sheets){
+            const source=new Map(), actual=new Map();
+            for(const [index,selector] of files[path].entries()){
+                if(selector.startsWith("@"))continue;
+                try{
+                    probe.insertRule(selector+" {}",0);
+                    const normalized=probe.cssRules[0].selectorText;probe.deleteRule(0);
+                    if(!normalized)continue;
+                    if(!source.has(normalized))source.set(normalized,[]);
+                    source.get(normalized).push(index);
+                }catch{/* preserve unsupported syntax in source */}
+            }
+            for(const rule of rules){
+                if(!actual.has(rule.selector))actual.set(rule.selector,[]);
+                actual.get(rule.selector).push(rule);
+            }
+            for(const [selector,list] of actual){
+                const indices=source.get(selector);
+                // Do not guess when the CSSOM and the source disagree.
+                if(!indices||indices.length!==list.length)continue;
+                let distance=-1;
+                try{distance=ancestors.findIndex(n=>n.matches(selector));}catch{continue;}
+                if(distance<0)continue;
+                const element=ancestors[distance];
+                // Prefer a rule naming this element's own class or ID over
+                // generic tag rules (e.g. .caption rather than p).
+                const tokens=[...Array.from(element.classList,c=>"."+CSS.escape(c)),...(element.id?["#"+CSS.escape(element.id)]:[])];
+                const named=tokens.some(token=>{
+                    let pos=selector.indexOf(token);
+                    while(pos>=0){
+                        if(!/[\w\p{L}\p{N}_-]/u.test(selector[pos+token.length]||""))return true;
+                        pos=selector.indexOf(token,pos+token.length);
+                    }
+                    return false;
+                });
+                list.forEach((rule,i)=>{if(rule.on)out.push({path,index:indices[i],distance,named,tag:element.localName});});
+            }
+        }
+        return out.sort((a,b)=>a.distance-b.distance||Number(b.named)-Number(a.named));
+    }
     function clearInline(){
         const r=cursorRange()||savedRange;
         let nodes=r&&!r.collapsed?Array.from(body.querySelectorAll("span,font,a,em[style],strong[style],b[style],i[style],u[style],s[style],sub[style],sup[style],small[style],mark[style],code[style]")).filter(e=>r.intersectsNode(e)):[styledInline()].filter(Boolean);
@@ -1189,7 +1277,7 @@
         selectedImage=image||null;selectedRule=rule||null;
         contextElement=image||rule||link||hit.closest("span[style],span[class],font")||cell||hit.closest("p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,figure,div,section")||hit;
         const e=contextElement;
-        return {path:elementPath(e),tag:e.localName,table:!!cell,cells:cellSelection?.cells.size||0,image:!!image,rule:!!rule,link:!!link,list:!!hit.closest("li"),selection:!!range&&!range.collapsed,
+        return {path:elementPath(e),tag:e.localName,styleTarget:{path:elementPath(hit),tag:hit.localName},table:!!cell,cells:cellSelection?.cells.size||0,image:!!image,rule:!!rule,link:!!link,list:!!hit.closest("li"),selection:!!range&&!range.collapsed,
             id:e.getAttribute("id")||"",className:e.getAttribute("class")||"",title:e.getAttribute("title")||"",style:e.getAttribute("style")||"",href:link?.getAttribute("href")||""};
     }
     function contextProperties(value){
@@ -1376,6 +1464,7 @@
         selectSearch,
         splitLocation,
         prepareContext,
+        currentStyleRules,
         elementProperties,
         selectSourceTarget,
         sourceTarget,
