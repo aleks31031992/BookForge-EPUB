@@ -1,73 +1,1061 @@
 #include "main_window.h"
 
-#include "../epub/epub_archive.h"
+#include "../editor/book_page.h"
+#include "source_highlighter.h"
+#include "toolbar_icons.h"
+#include "style_panel.h"
 
+#include <QAction>
+#include <QCloseEvent>
+#include <QColorDialog>
+#include <QClipboard>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDockWidget>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QDir>
+#include <QFont>
+#include <QLineEdit>
+#include <stdexcept>
+#include <QFormLayout>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QKeySequence>
 #include <QLabel>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPointer>
+#include <QSignalBlocker>
+#include <QSpinBox>
+#include <QStackedWidget>
+#include <QStatusBar>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QToolBar>
 #include <QTreeWidget>
+#include <QUrl>
+#include <QWebEngineProfile>
+#include <QWebEngineScript>
+#include <QWebEngineView>
+#include <QCheckBox>
+#include <QApplication>
+#include <QFontDatabase>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QVBoxLayout>
+#include <QToolButton>
+#include <QSettings>
+#include <QDateTime>
+#include <QStyle>
+#include <QStringDecoder>
+#include <QRegularExpression>
+#include <QTextDocument>
+#include <QScrollBar>
+#include <QSizePolicy>
+#include <utility>
+#include <QTreeWidgetItemIterator>
 
-#include <exception>
 #include <algorithm>
+#include <exception>
+
+namespace {
+constexpr auto world = QWebEngineScript::ApplicationWorld;
+constexpr int ResourceRole = Qt::UserRole;
+
+QString jsCall(const QString &name, const QVariant &value) {
+    const auto args = QJsonArray{QJsonValue(name), QJsonValue::fromVariant(value)};
+    return "globalThis.BookForge.command(..."
+        + QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)) + ")";
+}
+QString errorText(const QVariantMap &result) {
+    return result.value("error", QObject::tr("The visual editor did not respond.")).toString();
+}
+}
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
-    setWindowTitle("BookForge EPUB");
-    resize(1280, 800);
-
-    auto *fileMenu = menuBar()->addMenu(tr("File"));
-    auto *openAction = fileMenu->addAction(tr("Open EPUB…"));
-    connect(openAction, &QAction::triggered, this, [this] {
-        const QString path = QFileDialog::getOpenFileName(
-            this, tr("Open EPUB"), {}, tr("EPUB books (*.epub);;All files (*)"));
-        if (!path.isEmpty()) openEpub(path);
-    });
-
-    auto *bookDock = new QDockWidget(tr("Book structure"), this);
+    systemPalette_ = QApplication::palette();
+    QSettings settings;
+    theme_ = settings.value("appearance/theme", "system").toString();
+    darkPage_ = settings.value("appearance/darkPage", false).toBool();
+    resize(1500, 900);
+    setDockNestingEnabled(true);
+    setWindowTitle("BookForge EPUB[*]");
+    auto *bookDock = new QDockWidget(tr("Структура книги"), this);
     tree_ = new QTreeWidget(bookDock);
     tree_->setHeaderHidden(true);
+    tree_->setMinimumWidth(220);
     bookDock->setWidget(tree_);
     addDockWidget(Qt::LeftDockWidgetArea, bookDock);
 
-    preview_ = new QLabel(tr("Open an EPUB to inspect its package structure."), this);
-    preview_->setAlignment(Qt::AlignCenter);
-    preview_->setWordWrap(true);
-    setCentralWidget(preview_);
-
-    auto *propertiesDock = new QDockWidget(tr("Properties"), this);
-    properties_ = new QLabel(tr("No resource selected"), propertiesDock);
+    auto *propertiesDock = new QDockWidget(tr("Свойства"), this);
+    properties_ = new QLabel(tr("Книга не открыта"), propertiesDock);
+    properties_->setWordWrap(true);
+    properties_->setTextFormat(Qt::PlainText);
+    properties_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     properties_->setMargin(12);
+    properties_->setMinimumWidth(200);
     propertiesDock->setWidget(properties_);
     addDockWidget(Qt::RightDockWidgetArea, propertiesDock);
+
+    stack_ = new QStackedWidget(this);
+    placeholder_ = new QLabel(tr("Откройте EPUB, чтобы начать редактирование.\nCtrl+O"), stack_);
+    placeholder_->setAlignment(Qt::AlignCenter);
+    placeholder_->setWordWrap(true);
+    stack_->addWidget(placeholder_);
+    view_ = new QWebEngineView(stack_);
+    view_->setContextMenuPolicy(Qt::NoContextMenu);
+    view_->setAcceptDrops(false);
+    profile_ = createBookProfile(this);
+    handler_ = new BookSchemeHandler(profile_);
+    profile_->installUrlSchemeHandler("bookforge", handler_);
+    page_ = new BookPage(profile_, view_);
+    view_->setPage(page_);
+    stack_->addWidget(view_);
+    setCentralWidget(stack_);
+
+    status_ = new QLabel(tr("Нет открытой книги"), this);
+    statusBar()->addPermanentWidget(status_, 1);
+    buildSourceDock();
+    buildActions();
+    applyTheme();
+    connect(tree_, &QTreeWidget::currentItemChanged, this,
+            [this](QTreeWidgetItem *item, QTreeWidgetItem *) { chooseResource(item); });
+    connect(page_, &QWebEnginePage::loadFinished, this, [this](bool ok) {
+        if (!loading_ || active_.isEmpty()) return;
+        loading_ = false;
+        if (!ok) {
+            placeholder_->setText(tr("Не удалось открыть главу."));
+            stack_->setCurrentWidget(placeholder_);
+            setBusy(false);
+            return;
+        }
+        QFile script(":/editor/visual_editor.js");
+        if (!script.open(QIODevice::ReadOnly)) {
+            showError(tr("Не найден модуль редактора."));
+            setBusy(false);
+            return;
+        }
+        const auto token = generation_;
+        page_->runJavaScript(QString::fromUtf8(script.readAll()), world,
+            [guard = QPointer<MainWindow>(this), token](const QVariant &result) {
+                if (!guard || token != guard->generation_) return;
+                guard->ready_ = result.toBool();
+                if (!guard->ready_) {
+                    guard->placeholder_->setText(guard->tr("Глава не является поддерживаемым XHTML."));
+                    guard->stack_->setCurrentWidget(guard->placeholder_);
+                } else {
+                    guard->stack_->setCurrentWidget(guard->view_);
+                    guard->view_->setFocus();
+                    guard->updateDarkPreview();
+                    guard->jumpToFragment();
+                    guard->refreshOutline();
+                }
+                guard->setBusy(false);
+                guard->applySearchSelection();
+                guard->pollState();
+            });
+    });
+    connect(page_, &QWebEnginePage::renderProcessTerminated, this, [this](auto, int) {
+        if (!active_.isEmpty()) {
+            rendererLost_ = true;
+            loading_ = false;
+            ++generation_;
+            pollPending_ = false;
+            ready_ = false;
+            setBusy(false);
+            showError(tr("Движок редактора остановился. Несохранённые изменения текущей главы "
+                         "могут быть потеряны. Сохранение заблокировано; откройте книгу заново только "
+                         "после проверки сохранённой копии."));
+        }
+    });
+    auto *timer = new QTimer(this);
+    connect(timer, &QTimer::timeout, this, &MainWindow::pollState);
+    timer->start(500);
+    refreshUi();
+#ifndef BOOKFORGE_TESTING
+    if(QSettings().value("updates/automatic",true).toBool())QTimer::singleShot(3500,this,[this]{
+        const auto last=QSettings().value("updates/lastCheck").toDateTime();
+        if(QSettings().value("updates/automatic",true).toBool() &&
+           (!last.isValid()||last.secsTo(QDateTime::currentDateTimeUtc())>=86400))checkUpdates(false);
+    });
+#endif
+}
+
+MainWindow::~MainWindow() {
+    // The page must be destroyed before its off-the-record profile.
+    ++generation_;
+    ready_ = false;
+    delete view_;
+    view_ = nullptr;
+    delete profile_;
+    profile_ = nullptr;
+}
+
+void MainWindow::buildActions() {
+    auto *file = menuBar()->addMenu(tr("Файл"));
+    open_ = file->addAction(tr("Открыть EPUB…"), QKeySequence(QKeySequence::Open), this, [this] {
+        const auto path = QFileDialog::getOpenFileName(this, tr("Открыть EPUB"), {}, tr("Книги EPUB (*.epub)"));
+        if (!path.isEmpty()) openEpub(path);
+    });
+    save_ = file->addAction(tr("Сохранить"), QKeySequence(QKeySequence::Save), this, [this] { saveBook(false); });
+    saveAs_ = file->addAction(tr("Сохранить как…"), QKeySequence(QKeySequence::SaveAs), this, [this] { saveBook(true); });
+    file->addSeparator();
+    file->addAction(tr("Выход"), QKeySequence(QKeySequence::Quit), this, &QWidget::close);
+
+    auto *editMenu = menuBar()->addMenu(tr("Правка"));
+    auto *formatMenu = menuBar()->addMenu(tr("Формат"));
+    auto *tableMenu = menuBar()->addMenu(tr("Таблица"));
+    auto *topBar = addToolBar(tr("Основные команды"));
+    topBar->setObjectName("mainBar");
+    topBar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    topBar->setIconSize(QSize(22,22));
+    topBar->addAction(open_); addIconAction("open",open_);
+    topBar->addAction(save_); addIconAction("save",save_);
+    topBar->addAction(saveAs_); addIconAction("saveAs",saveAs_);
+    topBar->addSeparator();
+    sourceToggle_ = sourceDock_->toggleViewAction();
+    sourceToggle_->setText(tr("Код текущего файла"));
+    sourceToggle_->setToolTip(tr("Показать или скрыть код текущего файла (F4)"));
+    sourceToggle_->setShortcut(QKeySequence("F4"));
+    topBar->addAction(sourceToggle_); addIconAction("source",sourceToggle_);
+    backAction_=topBar->addAction(tr("Назад по ссылке"),this,[this]{
+        if(busy_ || sourceEditing_ || navigation_.isEmpty()) return;
+        const auto target=navigation_.takeLast(); navigateTo(target.first,target.second);
+    });
+    backAction_->setObjectName("backLink");
+    addIconAction("back",backAction_);
+    backAction_->setShortcut(QKeySequence("Alt+Left"));
+    auto *outlineAction=topBar->addAction(tr("Оглавление главы"),this,&MainWindow::showOutline);
+    addIconAction("outline",outlineAction);
+    auto *spacer=new QWidget(topBar);
+    spacer->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
+    topBar->addWidget(spacer);
+    settingsAction_=topBar->addAction(tr("Настройки программы"), this, &MainWindow::showSettings);
+    settingsAction_->setToolTip(tr("Настройки программы: тема, холст, масштаб"));
+    addIconAction("settings",settingsAction_);
+    addToolBarBreak();
+    formatBar_ = addToolBar(tr("Форматирование"));
+    formatBar_->setObjectName("formatBar");
+    formatBar_->setMovable(true);
+    addToolBarBreak();
+    tableBar_ = addToolBar(tr("Таблицы"));
+    tableBar_->setObjectName("tableBar");
+    // A rounded group is one toolbar item. Related commands stay together when moved.
+    auto group = [](QToolBar *bar, const QString &tip) {
+        auto *frame = new QFrame(bar);
+        frame->setObjectName("toolGroup"); frame->setToolTip(tip);
+        auto *row = new QHBoxLayout(frame);
+        row->setContentsMargins(3,2,3,2); row->setSpacing(1);
+        bar->addWidget(frame);
+        return row;
+    };
+    auto *historyGroup=group(formatBar_,tr("История"));
+    auto *paragraphGroup=group(formatBar_,tr("Уровень заголовка и тип абзаца"));
+    auto *textGroup=group(formatBar_,tr("Начертание текста"));
+    auto *colorGroup=group(formatBar_,tr("Цвета и шрифт"));
+    auto *alignGroup=group(formatBar_,tr("Выравнивание и отступы"));
+    auto *listGroup=group(formatBar_,tr("Списки"));
+    auto *insertGroup=group(formatBar_,tr("Ссылки, линии и очистка"));
+    auto *tableGeneral=group(tableBar_,tr("Таблица"));
+    auto *rowGroup=group(tableBar_,tr("Строки"));
+    auto *columnGroup=group(tableBar_,tr("Столбцы"));
+    auto *cellGroup=group(tableBar_,tr("Ячейки и объединения"));
+    auto *tableStyle=group(tableBar_,tr("Оформление таблицы"));
+    auto groupFor=[&](const QString &id)->QHBoxLayout* {
+        if(id=="undo"||id=="redo")return historyGroup;
+        if(QStringList{"bold","italic","underline","strikeThrough","subscript","superscript"}.contains(id))return textGroup;
+        if(QStringList{"foreColor","hiliteColor","pageColor"}.contains(id))return colorGroup;
+        if(id.startsWith("justify")||id=="indent"||id=="outdent")return alignGroup;
+        if(id.endsWith("List"))return listGroup;
+        if(id=="table:insert"||id=="table:delete")return tableGeneral;
+        if(id.startsWith("table:row"))return rowGroup;
+        if(id.startsWith("table:col"))return columnGroup;
+        if(id=="table:cellColor")return tableStyle;
+        if(id.startsWith("table:"))return cellGroup;
+        return insertGroup;
+    };
+    auto put=[&](const QString &id,QAction *a){
+        addIconAction(id,a);
+        auto *button=new QToolButton;
+        button->setDefaultAction(a);
+        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        button->setIconSize(QSize(21,21));button->setAutoRaise(true);
+        button->setFixedSize(29,30);
+        groupFor(id)->addWidget(button);
+    };
+    auto add = [&](const QString &id, const QString &caption, const QString &tip,
+                   QToolBar *bar, QMenu *menu, bool toggle = false,
+                   const QKeySequence &key = QKeySequence{}) {
+        auto *a = new QAction(tip, this);
+        a->setToolTip(tip);
+        a->setStatusTip(tip);
+        a->setCheckable(toggle);
+        a->setShortcut(key);
+        Q_UNUSED(bar); Q_UNUSED(caption);
+        put(id,a);
+        menu->addAction(a);
+        actions_.insert(id, a);
+        if (id.startsWith("table:") && id != "table:insert") tableActions_.append(a);
+        connect(a, &QAction::triggered, this, [this, id] { command(id); });
+        return a;
+    };
+    add("undo", tr("↶"), tr("Отменить"), formatBar_, editMenu);
+    add("redo", tr("↷"), tr("Повторить"), formatBar_, editMenu);
+
+    blocks_ = new QComboBox(formatBar_);
+    blocks_->addItem(tr("Абзац"), "p");
+    for (int i = 1; i <= 6; ++i) blocks_->addItem(tr("H%1 — Заголовок").arg(i), "h" + QString::number(i));
+    blocks_->addItem(tr("Цитата"), "blockquote");
+    blocks_->addItem(tr("Предформатированный"), "pre");
+    blocks_->setMinimumContentsLength(12); blocks_->setToolTip(tr("Абзац, заголовки H1–H6, цитата"));
+    paragraphGroup->addWidget(blocks_);
+    connect(blocks_, &QComboBox::activated, this, [this](int index) { command("formatBlock", blocks_->itemData(index)); });
+    add("bold", tr("Ж"), tr("Полужирный (Ctrl+B)"), formatBar_, formatMenu, true, QKeySequence::Bold)->setFont([]{ QFont f; f.setBold(true); return f; }());
+    add("italic", tr("К"), tr("Курсив (Ctrl+I)"), formatBar_, formatMenu, true, QKeySequence::Italic)->setFont([]{ QFont f; f.setItalic(true); return f; }());
+    add("underline", tr("Ч"), tr("Подчёркнутый"), formatBar_, formatMenu, true, QKeySequence::Underline)->setFont([]{ QFont f; f.setUnderline(true); return f; }());
+    add("strikeThrough", tr("З"), tr("Зачёркнутый"), formatBar_, formatMenu, true)->setFont([]{ QFont f; f.setStrikeOut(true); return f; }());
+    add("subscript", "x₂", tr("Подстрочный индекс"), formatBar_, formatMenu, true, QKeySequence("Ctrl+="));
+    add("superscript", "x²", tr("Надстрочный индекс"), formatBar_, formatMenu, true, QKeySequence("Ctrl+Shift+="));
+
+    auto color = [&](const QString &id, const QString &label, const QString &title, QToolBar *bar, QMenu *menu) {
+        auto *a = new QAction(title, this);
+        a->setToolTip(title);
+        Q_UNUSED(bar); Q_UNUSED(label);
+        put(id,a); menu->addAction(a);
+        connect(a, &QAction::triggered, this, [this,id,title] { chooseColor(id,title); });
+        actions_.insert(id, a);
+        if (id.startsWith("table:")) tableActions_.append(a);
+    };
+    color("foreColor", tr("Цвет"), tr("Цвет текста"), formatBar_, formatMenu);
+    color("hiliteColor", tr("Маркер"), tr("Фон выделенного текста"), formatBar_, formatMenu);
+    color("pageColor", tr("Фон"), tr("Цвет фона всей главы"), formatBar_, formatMenu);
+    auto *family = new QComboBox(formatBar_);
+    for (const QString &font : QStringList{"serif", "sans-serif", "monospace", "Google Sans", "Georgia", "Arial", "Times New Roman"})
+        family->addItem(font);
+    family->setToolTip(tr("Семейство шрифта"));
+    family->setMaximumWidth(150);
+    colorGroup->addWidget(family);
+    connect(family, &QComboBox::textActivated, this, [this](const QString &font){ command("fontName", font); });
+    auto *size = new QComboBox(formatBar_);
+    for (int i = 1; i <= 7; ++i) size->addItem(QString::number(i), QString::number(i));
+    size->setCurrentIndex(2);
+    size->setToolTip(tr("Размер шрифта (относительный, 1–7)"));
+    colorGroup->addWidget(size);
+    connect(size, &QComboBox::activated, this, [this,size](int i){ command("fontSize", size->itemData(i)); });
+
+    add("justifyLeft", tr("←"), tr("По левому краю"), formatBar_, formatMenu, true);
+    add("justifyCenter", tr("↔"), tr("По центру"), formatBar_, formatMenu, true);
+    add("justifyRight", tr("→"), tr("По правому краю"), formatBar_, formatMenu, true);
+    add("justifyFull", tr("≡"), tr("По ширине"), formatBar_, formatMenu, true);
+    add("insertUnorderedList", tr("• Список"), tr("Маркированный список"), formatBar_, formatMenu, true);
+    add("insertOrderedList", tr("1. Список"), tr("Нумерованный список"), formatBar_, formatMenu, true);
+    add("indent", tr("→|"), tr("Увеличить отступ"), formatBar_, formatMenu);
+    add("outdent", tr("|←"), tr("Уменьшить отступ"), formatBar_, formatMenu);
+    add("removeFormat", tr("Очистить"), tr("Очистить форматирование выделения"), formatBar_, formatMenu);
+    auto *link = formatMenu->addAction(tr("Вставить ссылку…"), this, &MainWindow::createLink);
+    put("link",link); actions_.insert("link", link);
+    add("unlink", tr("Убрать ссылку"), tr("Удалить ссылку"), formatBar_, formatMenu);
+    add("insertHorizontalRule",tr("Линия"),tr("Вставить разделительную линию"),formatBar_,formatMenu);
+    add("removeHorizontalRule",tr("Удалить линию"),tr("Удалить выбранную разделительную линию"),formatBar_,formatMenu);
+    auto *paragraph = formatMenu->addMenu(tr("Свойства абзаца"));
+    auto *paragraphColor = paragraph->addAction(tr("Цвет фона абзаца…"), this,
+        [this] { chooseColor("paragraphBackground", tr("Цвет фона абзаца")); });
+    actions_.insert("paragraphBackground", paragraphColor);
+    auto numericStyle = [this](QMenu *menu, const QString &id, const QString &label,
+        double initial, double minimum, double maximum, int decimals, const QString &unit) {
+        auto *a = menu->addAction(label);
+        actions_.insert(id, a);
+        if (id.startsWith("table:")) tableActions_.append(a);
+        connect(a, &QAction::triggered, this, [=,this] {
+            bool ok = false;
+            double number = QInputDialog::getDouble(this, label, label, initial, minimum, maximum, decimals, &ok);
+            if (ok) {
+                if (unit == "%numeric") command(id, number);
+                else command(id, QString::number(number, 'f', decimals) + unit);
+            }
+        });
+    };
+    numericStyle(paragraph,"paragraphLineHeight",tr("Межстрочный интервал (множитель)"),1.4,0.8,4.0,1,"");
+    numericStyle(paragraph,"paragraphIndent",tr("Отступ первой строки (em)"),1.2,0,8,1,"em");
+    numericStyle(paragraph,"paragraphSpaceBefore",tr("Интервал перед абзацем (em)"),0.5,0,10,1,"em");
+    numericStyle(paragraph,"paragraphSpaceAfter",tr("Интервал после абзаца (em)"),0.5,0,10,1,"em");
+    auto *clearParagraph = paragraph->addAction(tr("Сбросить применённые свойства абзаца"), this,
+        [this] { command("paragraphReset"); });
+    actions_.insert("paragraphReset", clearParagraph);
+    auto *viewMenu = menuBar()->addMenu(tr("Вид"));
+    viewMenu->addAction(sourceToggle_);
+    viewMenu->addAction(outlineAction);
+    viewMenu->addAction(settingsAction_);
+    viewMenu->addAction(tr("Увеличить масштаб"), QKeySequence("Ctrl++"), this,
+        [this] { view_->setZoomFactor(qMin(3.0, view_->zoomFactor() + 0.1)); });
+    viewMenu->addAction(tr("Уменьшить масштаб"), QKeySequence("Ctrl+-"), this,
+        [this] { view_->setZoomFactor(qMax(0.5, view_->zoomFactor() - 0.1)); });
+    viewMenu->addAction(tr("Масштаб 100%"), QKeySequence("Ctrl+0"), this,
+        [this] { view_->setZoomFactor(1.0); });
+
+    auto *insert = tableMenu->addAction(tr("Вставить таблицу…"), this, &MainWindow::insertTable);
+    put("table:insert",insert); actions_.insert("table:insert", insert);
+    add("table:rowBefore", tr("+ Строка ↑"), tr("Добавить строку выше"), tableBar_, tableMenu);
+    add("table:rowAfter", tr("+ Строка ↓"), tr("Добавить строку ниже"), tableBar_, tableMenu);
+    add("table:rowDelete", tr("− Строка"), tr("Удалить текущую строку"), tableBar_, tableMenu);
+
+    add("table:colBefore", tr("+ Столбец ←"), tr("Добавить столбец слева"), tableBar_, tableMenu);
+    add("table:colAfter", tr("+ Столбец →"), tr("Добавить столбец справа"), tableBar_, tableMenu);
+    add("table:colDelete", tr("− Столбец"), tr("Удалить столбец"), tableBar_, tableMenu);
+
+    add("table:mergeRight", tr("Объед. →"), tr("Объединить с ячейкой справа"), tableBar_, tableMenu);
+    add("table:mergeDown", tr("Объед. ↓"), tr("Объединить с ячейкой снизу"), tableBar_, tableMenu);
+    add("table:split", tr("Разделить"), tr("Разделить объединённую ячейку"), tableBar_, tableMenu);
+    add("table:header", tr("TH/TD"), tr("Переключить заголовочную/обычную ячейку"), tableBar_, tableMenu);
+    color("table:cellColor", tr("Фон ячейки"), tr("Цвет фона текущей ячейки"), tableBar_, tableMenu);
+    auto *align = new QComboBox(tableBar_);
+    align->addItem(tr("Верх"), "top"); align->addItem(tr("Центр"), "middle"); align->addItem(tr("Низ"), "bottom");
+    align->setToolTip(tr("Вертикальное выравнивание ячейки"));
+    tableStyle->addWidget(align);
+    connect(align, &QComboBox::activated, this, [this,align](int i) { command("table:cellAlign", align->itemData(i)); });
+    auto *cellProperties = tableMenu->addMenu(tr("Свойства таблицы и ячейки"));
+    numericStyle(cellProperties,"table:cellPadding",tr("Внутренний отступ ячейки (px)"),4,0,50,0,"%numeric");
+    numericStyle(cellProperties,"table:cellBorder",tr("Толщина границы (px)"),1,0,10,0,"%numeric");
+    numericStyle(cellProperties,"table:tableWidth",tr("Ширина таблицы (%)"),100,10,100,0,"%numeric");
+    add("table:delete", tr("Удалить таблицу"), tr("Удалить всю таблицу"), tableBar_, tableMenu);
+    buildWorkspaceTools(file,editMenu,viewMenu,topBar);
+}
+
+void MainWindow::refreshUi() {
+    open_->setEnabled(!busy_ && !sourceEditing_);
+    if(recentMenu_)recentMenu_->setEnabled(!busy_&&!sourceEditing_);
+    if(metadataAction_)metadataAction_->setEnabled(session_&&!busy_&&!sourceEditing_&&!rendererLost_);
+    if(stylesAction_)stylesAction_->setEnabled(session_&&!sourceEditing_&&!rendererLost_);
+    if(stylesPanel_)stylesPanel_->setEnabled(session_&&!busy_&&!sourceEditing_&&!rendererLost_);
+    if(searchAction_)searchAction_->setEnabled(session_&&!busy_&&!rendererLost_);
+    if(replaceAction_)replaceAction_->setEnabled(session_&&!busy_&&!rendererLost_);
+    if(searchDock_)searchDock_->widget()->setEnabled(session_&&!busy_&&!rendererLost_);
+    save_->setEnabled(!busy_ && !sourceEditing_ && session_ && !rendererLost_);
+    saveAs_->setEnabled(save_->isEnabled());
+    tree_->setEnabled(!busy_ && !sourceEditing_);
+    view_->setEnabled(!busy_ && ready_ && !sourceEditing_);
+    formatBar_->setEnabled(!busy_ && ready_ && !sourceEditing_);
+    tableBar_->setEnabled(!busy_ && ready_ && !sourceEditing_);
+    for (auto *a : actions_) a->setEnabled(!busy_ && ready_ && !sourceEditing_);
+    // Table actions are enabled after the next state poll, only while inside a cell.
+    for (auto *a : tableActions_) a->setEnabled(false);
+    if(sourceToggle_) sourceToggle_->setEnabled(!sourceEditing_);
+    if(backAction_) backAction_->setEnabled(!busy_ && !sourceEditing_ && !navigation_.isEmpty());
+    if(editSource_) editSource_->setEnabled(!busy_ && sourceWritable_ && !sourceEditing_ &&
+        (sourceType_!="application/xhtml+xml" || !loading_));
+    if(applySource_) applySource_->setEnabled(!busy_ && sourceEditing_);
+    if(cancelSource_) cancelSource_->setEnabled(!busy_ && sourceEditing_);
+    if(source_) source_->setReadOnly(!sourceEditing_ || busy_);
+    setWindowModified(unsaved_ || currentDirty_ || rendererLost_ || (sourceEditing_ && source_->document()->isModified()));
+    status_->setText(sourceEditing_ ? tr("Редактирование кода • %1").arg(sourcePath_) : active_.isEmpty() ? tr("Выберите главу XHTML") :
+        busy_ ? tr("Обработка…") : rendererLost_ ? tr("Движок остановлен") :
+        ready_ ? tr("Визуальный режим • %1").arg(active_) : tr("Глава недоступна"));
+}
+
+void MainWindow::setBusy(bool value) {
+    busy_ = value;
+    refreshUi();
 }
 
 void MainWindow::openEpub(const QString &path) {
+    if (busy_ || sourceEditing_) return;
+    confirmLeave([this,path] { openBook(path); });
+}
+
+void MainWindow::openBook(const QString &path) {
     try {
-        const EpubBook book = EpubArchive::inspect(path);
+        auto next = std::make_unique<QTemporaryDir>();
+        if (!next->isValid() || !QFile::copy(path, next->filePath("source.epub")))
+            throw std::runtime_error("Cannot create private EPUB snapshot");
+        const auto book = EpubArchive::inspect(next->filePath("source.epub"));
+        ++generation_;
+        pollPending_ = false;
+        ready_ = false; loading_ = false; active_.clear(); currentItem_ = nullptr;
+        navigation_.clear(); pendingFragment_.clear();
+        drafts_.clear(); unsaved_ = currentDirty_ = rendererLost_ = false;
+        session_ = std::move(next);
+        snapshot_ = session_->filePath("source.epub");
+        originalPath_ = path;
+        rememberRecent(path);
+        resetSearch();
+        savePath_.clear(); book_ = book;
+        handler_->setBook(snapshot_, book_);
+        refreshStyles();
+        QSignalBlocker block(tree_);
         tree_->clear();
         auto *root = new QTreeWidgetItem(tree_, {book.title.isEmpty() ? QFileInfo(path).fileName() : book.title});
-        root->setExpanded(true);
-
-        auto *spine = new QTreeWidgetItem(root, {tr("Reading order")});
-        for (const QString &id : book.readingOrder) {
-            const auto it = std::find_if(book.resources.cbegin(), book.resources.cend(),
-                                         [&id](const EpubResource &item) { return item.id == id; });
-            if (it != book.resources.cend()) new QTreeWidgetItem(spine, {it->href});
+        auto *spine = new QTreeWidgetItem(root, {tr("Главы (порядок чтения)")});
+        auto *resources = new QTreeWidgetItem(root, {tr("Ресурсы EPUB")});
+        QTreeWidgetItem *first = nullptr;
+        for (const auto &id : book.readingOrder) {
+            for (int i = 0; i < book.resources.size(); ++i) if (book.resources[i].id == id) {
+                auto *item = new QTreeWidgetItem(spine, {book.resources[i].href});
+                item->setData(0, ResourceRole, i);
+                if (!first && book.resources[i].editable()) first = item;
+                break;
+            }
         }
-        auto *resources = new QTreeWidgetItem(root, {tr("Package resources")});
-        for (const auto &item : book.resources)
-            new QTreeWidgetItem(resources, {item.href + "  ·  " + item.mediaType});
-        root->setExpanded(true);
-        spine->setExpanded(true);
-        properties_->setText(tr("Title: %1\nCreator: %2\nPackage: %3\nResources: %4\n\nRead-only inspection; saving is not implemented.")
-                                 .arg(book.title, book.creator, book.packagePath)
-                                 .arg(book.resources.size()));
-        preview_->setText(tr("EPUB package inspected. XHTML/CSS rendering is not implemented yet."));
-        setWindowTitle(tr("%1 — BookForge EPUB").arg(QFileInfo(path).fileName()));
-    } catch (const std::exception &error) {
-        QMessageBox::critical(this, tr("Cannot open EPUB"), QString::fromUtf8(error.what()));
+        for (int i = 0; i < book.resources.size(); ++i) {
+            auto *item = new QTreeWidgetItem(resources, {book.resources[i].href});
+            item->setData(0, ResourceRole, i);
+            if (!first && book.resources[i].editable()) first = item;
+        }
+        root->setExpanded(true); spine->setExpanded(true);
+        setWindowTitle(QFileInfo(path).fileName() + " — BookForge EPUB[*]");
+        tree_->setCurrentItem(first ? first : root);
+        loadResource(first ? first : root);
+    } catch (const std::exception &e) { showError(QString::fromUtf8(e.what())); }
+}
+
+void MainWindow::chooseResource(QTreeWidgetItem *item) {
+    if (busy_ || sourceEditing_ || item == currentItem_) return;
+    pendingFragment_.clear();
+    capture([this,item](bool ok) {
+        if (ok) loadResource(item);
+        else {
+            QSignalBlocker block(tree_);
+            tree_->setCurrentItem(currentItem_);
+        }
+    });
+}
+
+void MainWindow::loadResource(QTreeWidgetItem *item) {
+    ++generation_; pollPending_ = false; sourcePending_=false; sourceRevision_=-1; outlineRevision_=-1;
+    sourcePath_.clear(); sourceType_.clear(); sourceWritable_=false; sourceEditing_=false;
+    setSourceText(QString());
+    sourceStatus_->setText(tr("Выберите текстовый ресурс."));
+    if(outline_) outline_->clear();
+    currentItem_ = item;
+    ready_ = false; loading_ = false; currentDirty_ = false; active_.clear();
+    stack_->setCurrentWidget(placeholder_);
+    const auto data = item ? item->data(0, ResourceRole) : QVariant();
+    properties_->setText(tr("Название: %1\nАвтор: %2\nПакет: %3\nРесурсов: %4")
+        .arg(book_.title, book_.creator, book_.packagePath).arg(book_.resources.size()));
+    if (!data.isValid()) {
+        placeholder_->setText(tr("Выберите главу в дереве книги."));
+        setBusy(false);
+        return;
+    }
+    const auto &resource = book_.resources.at(data.toInt());
+    properties_->setText(properties_->text() + tr("\n\nФайл: %1\nТип: %2\nID: %3").arg(resource.href, resource.mediaType, resource.id));
+    sourcePath_=resource.archivePath;sourceType_=resource.mediaType;sourceWritable_=resource.sourceEditable();
+    highlighter_->setLanguage(sourceType_=="text/css");
+    updateSourceFromDisk();
+    if (!resource.editable()) {
+        if(sourceWritable_) sourceDock_->show();
+        placeholder_->setText(tr("Этот ресурс не является главой XHTML.\nТекстовые ресурсы доступны в панели кода (F4)."));
+        setBusy(false);
+        applySearchSelection();
+        return;
+    }
+    try {
+        const auto bytes = drafts_.contains(resource.archivePath)
+            ? drafts_.value(resource.archivePath) : EpubArchive::read(snapshot_, resource.archivePath);
+        EpubArchive::validateXhtml(bytes);
+        active_ = resource.archivePath;
+        placeholder_->setText(tr("Загрузка главы…"));
+        loading_ = true;
+        setBusy(true);
+        page_->loadChapter(BookSchemeHandler::urlFor(active_));
+    } catch (const std::exception &e) {
+        placeholder_->setText(tr("Глава не может быть открыта:\n%1").arg(QString::fromUtf8(e.what())));
+        setBusy(false);
     }
 }
 
+void MainWindow::capture(std::function<void(bool)> done) {
+    if (rendererLost_) { showError(tr("Состояние главы потеряно; сохранение заблокировано.")); done(false); return; }
+    if (!ready_) { done(true); return; }
+    setBusy(true);
+    const auto token = generation_;
+    page_->runJavaScript("globalThis.BookForge.capture()", world,
+        [guard = QPointer<MainWindow>(this), token, done = std::move(done)](const QVariant &value) mutable {
+            if (!guard || token != guard->generation_) return;
+            auto *self = guard.data();
+            const auto result = value.toMap();
+            if (!result.value("ok").toBool()) {
+                self->setBusy(false); self->showError(errorText(result)); done(false); return;
+            }
+            if (result.value("changed").toBool()) {
+                try {
+                    const QByteArray xml = result.value("xml").toString().toUtf8();
+                    EpubArchive::validateXhtml(xml);
+                    self->drafts_.insert(self->active_, xml);
+                    self->handler_->setDraft(self->active_, xml);
+                    self->unsaved_ = true;
+                } catch (const std::exception &e) {
+                    self->setBusy(false); self->showError(QString::fromUtf8(e.what())); done(false); return;
+                }
+                self->page_->runJavaScript("globalThis.BookForge.accept()", world);
+            }
+            self->currentDirty_ = false;
+            self->sourceRevision_ = -1;
+            if(self->sourceDock_->isVisible())self->updateSourceFromDisk();
+            self->setBusy(false);
+            done(true);
+        });
+}
+
+void MainWindow::saveBook(bool saveAs, std::function<void(bool)> done) {
+    if (busy_ || sourceEditing_ || !session_ || rendererLost_) { if (done) done(false); return; }
+    capture([this,saveAs,done = std::move(done)](bool ok) mutable {
+        if (!ok) { if (done) done(false); return; }
+        QString target = savePath_;
+        if (saveAs || target.isEmpty()) {
+            const QFileInfo info(originalPath_);
+            target = QFileDialog::getSaveFileName(this, tr("Сохранить EPUB"),
+                target.isEmpty() ? info.dir().filePath(info.completeBaseName() + "-edited.epub") : target,
+                tr("Книги EPUB (*.epub)"));
+            if (target.isEmpty()) { if (done) done(false); return; }
+            if (!target.endsWith(".epub", Qt::CaseInsensitive)) target += ".epub";
+            if (QFileInfo::exists(target) && QMessageBox::question(this, tr("Подтвердите замену"),
+                tr("Заменить существующий файл?\n%1").arg(target)) != QMessageBox::Yes) {
+                if (done) done(false); return;
+            }
+        }
+        setBusy(true);
+        try {
+            EpubArchive::save(snapshot_, target, drafts_);
+            savePath_ = target; rememberRecent(target); unsaved_ = false; currentDirty_ = false;
+            setWindowTitle(QFileInfo(target).fileName() + " — BookForge EPUB[*]");
+            statusBar()->showMessage(tr("EPUB сохранён и проверен"), 5000);
+            setBusy(false);
+            if (done) done(true);
+        } catch (const std::exception &e) {
+            setBusy(false); showError(QString::fromUtf8(e.what()));
+            if (done) done(false);
+        }
+    });
+}
+
+void MainWindow::confirmLeave(std::function<void()> done) {
+    if(stylesPanel_&&!stylesPanel_->confirmDiscard())return;
+    if (rendererLost_) {
+        if (QMessageBox::question(this, tr("Движок остановлен"),
+            tr("Оставить текущую сессию без сохранения?")) == QMessageBox::Yes) done();
+        return;
+    }
+    capture([this,done = std::move(done)](bool ok) {
+        if (!ok) return;
+        if (!unsaved_) { done(); return; }
+        const auto choice = QMessageBox::warning(this, tr("Несохранённые изменения"),
+            tr("Сохранить изменения книги перед продолжением?"),
+            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+        if (choice == QMessageBox::Discard) done();
+        else if (choice == QMessageBox::Save) saveBook(false, [done](bool saved) { if (saved) done(); });
+    });
+}
+
+void MainWindow::closeEvent(QCloseEvent *event) {
+    if (closing_) { event->accept(); return; }
+    event->ignore();
+    if (busy_) return;
+    if(sourceEditing_) {
+        QMessageBox::information(this,tr("Код"),tr("Завершите редактирование кода кнопкой «Применить» или «Отмена»."));
+        return;
+    }
+    confirmLeave([this] { closing_ = true; QTimer::singleShot(0, this, &QWidget::close); });
+}
+
+void MainWindow::command(const QString &name, const QVariant &value) {
+    if (!ready_ || busy_ || sourceEditing_) return;
+    if ((name == "table:delete" || name == "table:rowDelete" || name == "table:colDelete") &&
+        QMessageBox::question(this, tr("Удалить"), tr("Удалить выбранный элемент таблицы вместе с содержимым?")) != QMessageBox::Yes)
+        return;
+    // Do not disable the view before JS restores the bookmarked selection.
+    const auto token = generation_;
+    page_->runJavaScript(jsCall(name, value), world,
+        [guard = QPointer<MainWindow>(this), token](const QVariant &result) {
+            if (!guard || token != guard->generation_) return;
+            const auto map = result.toMap();
+            if (!map.value("ok").toBool()) guard->statusBar()->showMessage(errorText(map), 5000);
+            guard->view_->setFocus();
+            guard->pollState();
+        });
+}
+
+void MainWindow::chooseColor(const QString &commandName, const QString &title) {
+    if (!ready_ || busy_ || sourceEditing_) return;
+    auto c = QColorDialog::getColor(Qt::black, this, title);
+    if (c.isValid()) command(commandName, c.name());
+}
+
+void MainWindow::insertTable() {
+    if (!ready_ || busy_ || sourceEditing_) return;
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Вставить таблицу"));
+    auto *layout = new QFormLayout(&dlg);
+    auto *rows = new QSpinBox(&dlg); rows->setRange(1,100); rows->setValue(3);
+    auto *cols = new QSpinBox(&dlg); cols->setRange(1,30); cols->setValue(3);
+    auto *header = new QCheckBox(tr("Первая строка — заголовки"), &dlg);
+    layout->addRow(tr("Строки"), rows); layout->addRow(tr("Столбцы"), cols); layout->addRow(header);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    layout->addRow(buttons);
+    if (dlg.exec() == QDialog::Accepted)
+        command("table:insert", QVariantMap{{"rows", rows->value()}, {"cols", cols->value()}, {"header", header->isChecked()}});
+}
+
+void MainWindow::createLink() {
+    if (!ready_ || busy_ || sourceEditing_) return;
+    bool ok = false;
+    const auto href = QInputDialog::getText(this, tr("Ссылка"), tr("Адрес или относительный путь к главе:"), QLineEdit::Normal, {}, &ok).trimmed();
+    const QUrl url(href, QUrl::StrictMode);
+    if (ok && !href.isEmpty() && url.isValid() &&
+        (url.isRelative() || url.scheme() == "https" || url.scheme() == "http" || url.scheme() == "mailto"))
+        command("createLink", href);
+    else if (ok) showError(tr("Недопустимый адрес ссылки."));
+}
+
+void MainWindow::pollState() {
+    if (!ready_ || busy_ || sourceEditing_ || pollPending_) return;
+    pollPending_ = true;
+    const auto token = generation_;
+    page_->runJavaScript("globalThis.BookForge.state()", world,
+        [guard = QPointer<MainWindow>(this), token](const QVariant &value) {
+            if (!guard || token != guard->generation_) return;
+            auto *self = guard.data();
+            self->pollPending_ = false;
+            if (!self->ready_ || self->busy_ || self->sourceEditing_) return;
+            const auto state = value.toMap();
+            if (state.isEmpty()) return;
+            self->currentDirty_ = state.value("dirty").toBool();
+            self->setWindowModified(self->unsaved_ || self->currentDirty_);
+            self->actions_.value("undo")->setEnabled(state.value("undo").toBool());
+            self->actions_.value("redo")->setEnabled(state.value("redo").toBool());
+            const auto formats = state.value("formats").toMap();
+            for (auto it = formats.cbegin(); it != formats.cend(); ++it)
+                if (auto *a = self->actions_.value(it.key())) a->setChecked(it.value().toBool());
+            const int block = self->blocks_->findData(state.value("block").toString().toLower());
+            if (block >= 0) { QSignalBlocker blocker(self->blocks_); self->blocks_->setCurrentIndex(block); }
+            for (auto *a : self->tableActions_) a->setEnabled(state.value("table").toBool());
+            if(auto *a=self->actions_.value("removeHorizontalRule"))a->setEnabled(state.value("rule").toBool());
+            const int cells=state.value("selectedCells").toInt();
+            self->status_->setText(cells>0 ? self->tr("Выделено ячеек: %1 • %2").arg(cells).arg(self->active_) :
+                self->tr("Визуальный режим • %1").arg(self->active_));
+            const int revision=state.value("revision").toInt();
+            self->syncSource(revision,state.value("dirty").toBool());
+            if(self->outlineDock_ && self->outlineDock_->isVisible() && revision!=self->outlineRevision_) {
+                self->outlineRevision_=revision; self->refreshOutline();
+            }
+            // Clear the link only after accepting the poll, not while an asynchronous save is running.
+            const QVariant copied=state.value("copy");
+            if(copied.isValid()&&!copied.isNull()) {
+                QApplication::clipboard()->setText(copied.toString());
+                self->page_->runJavaScript("BookForge.takeCopy()",world);
+                self->statusBar()->showMessage(self->tr("Выделенные ячейки скопированы"),3000);
+            }
+            const QString link=state.value("link").toString();
+            if(!link.isEmpty()) {
+                self->page_->runJavaScript("BookForge.takeLink()",world);
+                self->followLink(link);
+            }
+        });
+}
+void MainWindow::showError(const QString &message) {
+    QMessageBox::critical(this, tr("BookForge EPUB"), message);
+}
+
+void MainWindow::addIconAction(const QString &id,QAction *action) {
+    iconActions_.insert(id,action);
+    action->setIcon(toolbarIcon(id,palette().color(QPalette::WindowText)));
+    if(action->toolTip().isEmpty())action->setToolTip(action->text());
+}
+
+void MainWindow::buildSourceDock() {
+    sourceDock_=new QDockWidget(tr("Код текущего файла"),this);
+    sourceDock_->setObjectName("sourceDock");
+    auto *panel=new QWidget(sourceDock_);
+    auto *layout=new QVBoxLayout(panel);layout->setContentsMargins(6,6,6,6);
+    auto *controls=new QHBoxLayout;
+    editSource_=new QPushButton(tr("Редактировать код"),panel);editSource_->setObjectName("editSource");
+    applySource_=new QPushButton(tr("Применить"),panel);applySource_->setObjectName("applySource");
+    cancelSource_=new QPushButton(tr("Отмена"),panel);cancelSource_->setObjectName("cancelSource");
+    controls->addWidget(editSource_);controls->addWidget(applySource_);controls->addWidget(cancelSource_);
+    controls->addStretch();
+    layout->addLayout(controls);
+    sourceStatus_=new QLabel(tr("Выберите текстовый ресурс."),panel);sourceStatus_->setWordWrap(true);
+    sourceStatus_->setTextFormat(Qt::PlainText);
+    layout->addWidget(sourceStatus_);
+    source_=new QPlainTextEdit(panel);source_->setObjectName("sourceEditor");
+    source_->setReadOnly(true);
+    source_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    auto font=QFontDatabase::systemFont(QFontDatabase::FixedFont);font.setPointSize(10);
+    source_->setFont(font);source_->setTabStopDistance(32);
+    source_->setPlaceholderText(tr("XHTML, CSS и XML текущего ресурса"));
+    layout->addWidget(source_,1);
+    highlighter_=new SourceHighlighter(source_->document());
+    sourceDock_->setWidget(panel);sourceDock_->setMinimumWidth(300);
+    addDockWidget(Qt::RightDockWidgetArea,sourceDock_);
+    sourceDock_->hide();
+    connect(editSource_,&QPushButton::clicked,this,&MainWindow::beginSourceEdit);
+    connect(applySource_,&QPushButton::clicked,this,[this]{endSourceEdit(true);});
+    connect(cancelSource_,&QPushButton::clicked,this,[this]{endSourceEdit(false);});
+    connect(source_->document(),&QTextDocument::modificationChanged,this,[this](bool modified){
+        if(sourceEditing_)setWindowModified(unsaved_||currentDirty_||modified);
+    });
+    connect(sourceDock_,&QDockWidget::visibilityChanged,this,[this](bool visible){
+        if(visible && !sourceEditing_) {sourceRevision_=-1;pollState();}
+    });
+    outlineDock_=new QDockWidget(tr("Заголовки главы"),this);
+    outlineDock_->setObjectName("outlineDock");
+    outline_=new QTreeWidget(outlineDock_);outline_->setHeaderHidden(true);
+    outlineDock_->setWidget(outline_);
+    addDockWidget(Qt::LeftDockWidgetArea,outlineDock_);
+    outlineDock_->hide();
+    connect(outline_,&QTreeWidget::itemClicked,this,[this](QTreeWidgetItem *item,int){
+        if(!ready_||busy_||sourceEditing_)return;
+        page_->runJavaScript(QString("BookForge.jumpHeading(%1)").arg(item->data(0,Qt::UserRole).toInt()),world);
+        view_->setFocus();
+    });
+}
+
+void MainWindow::setSourceText(const QString &text) {
+    if(source_->toPlainText()==text)return;
+    const auto old=source_->verticalScrollBar()->value();
+    QSignalBlocker b(source_);
+    source_->setPlainText(text);
+    source_->document()->setModified(false);
+    source_->verticalScrollBar()->setValue(old);
+}
+
+void MainWindow::updateSourceFromDisk() {
+    if(sourcePath_.isEmpty()) {
+        setSourceText({});
+        sourceStatus_->setText(tr("Выберите текстовый ресурс."));
+        return;
+    }
+    const bool text=sourceType_.startsWith("text/")||sourceType_.contains("xml")||sourceType_=="application/javascript"||sourceType_=="application/json";
+    if(!text){setSourceText({});sourceStatus_->setText(tr("Двоичный ресурс: %1").arg(sourcePath_));return;}
+    try {
+        const auto bytes=drafts_.contains(sourcePath_)?drafts_.value(sourcePath_):EpubArchive::read(snapshot_,sourcePath_);
+        if(bytes.size()>16*1024*1024)throw std::runtime_error("Text resource exceeds 16 MiB");
+        const auto encoding=QStringConverter::encodingForData(bytes).value_or(QStringConverter::Utf8);
+        QStringDecoder decoder(encoding);const QString decoded=decoder.decode(bytes);
+        if(decoder.hasError()||decoded.contains(QChar(0)))throw std::runtime_error("Unsupported text encoding");
+        setSourceText(decoded);
+        sourceStatus_->setText(sourceWritable_?
+            tr("%1 • просмотр. Для правки нажмите «Редактировать код».").arg(sourcePath_):
+            tr("%1 • только чтение").arg(sourcePath_));
+    } catch(const std::exception &e) {
+        setSourceText({});
+        sourceWritable_=false;
+        sourceStatus_->setText(tr("Код недоступен: %1").arg(QString::fromUtf8(e.what())));
+    }
+}
+
+void MainWindow::syncSource(int revision,bool dirty) {
+    if(!sourceDock_->isVisible()||sourceEditing_||sourcePending_||sourceRevision_==revision)return;
+    sourceRevision_=revision;
+    if(!dirty) {updateSourceFromDisk();return;}
+    sourcePending_=true;
+    const auto token=generation_;
+    page_->runJavaScript("BookForge.capture()",world,[guard=QPointer<MainWindow>(this),token](const QVariant &v){
+        if(!guard||token!=guard->generation_)return;
+        auto *self=guard.data();self->sourcePending_=false;
+        if(self->busy_||self->sourceEditing_||!self->sourceDock_->isVisible()) {self->sourceRevision_=-1;return;}
+        const auto result=v.toMap();
+        if(!result.value("ok").toBool()){self->sourceRevision_=-1;return;}
+        if(result.value("changed").toBool()) {
+            self->setSourceText(result.value("xml").toString());
+            self->sourceStatus_->setText(self->tr("%1 • текущие визуальные изменения").arg(self->sourcePath_));
+        } else self->updateSourceFromDisk();
+    });
+}
+
+void MainWindow::beginSourceEdit() {
+    if(busy_||sourceEditing_||!sourceWritable_)return;
+    if(stylesPanel_&&!stylesPanel_->confirmDiscard())return;
+    capture([this](bool ok){
+        if(!ok)return;
+        updateSourceFromDisk();
+        if(!sourceWritable_)return;
+        sourceEditing_=true;
+        source_->document()->setModified(false);
+        sourceDock_->setFeatures(QDockWidget::DockWidgetMovable|QDockWidget::DockWidgetFloatable);
+        sourceStatus_->setText(tr("Редактирование кода • визуальный режим приостановлен. Применение проверит XHTML и обновит страницу."));
+        refreshUi();
+        source_->setFocus();
+    });
+}
+
+void MainWindow::endSourceEdit(bool apply) {
+    if(!sourceEditing_||busy_)return;
+    const bool changed=source_->document()->isModified();
+    if(!apply && changed && QMessageBox::question(this,tr("Отмена"),
+        tr("Отменить неприменённые изменения кода?"))!=QMessageBox::Yes)return;
+    if(apply && changed) {
+        try {
+            QString text=source_->toPlainText();
+            // The edited source is persisted in UTF-8, with a matching declaration.
+            if(sourceType_=="application/xhtml+xml") {
+                static const QRegularExpression xmlDecl(R"(^\s*<\?xml\s+[^?]*\?>)", QRegularExpression::CaseInsensitiveOption);
+                const auto m=xmlDecl.match(text);
+                if(m.hasMatch()) {
+                    QString decl=m.captured();
+                    decl.replace(QRegularExpression(R"(encoding\s*=\s*(['"])[^'"]+\1)",QRegularExpression::CaseInsensitiveOption),"encoding=\"UTF-8\"");
+                    text.replace(m.capturedStart(),m.capturedLength(),decl);
+                }
+            } else {
+                text.replace(QRegularExpression(R"(^\s*@charset\s+['"][^'"]+['"]\s*;)",QRegularExpression::CaseInsensitiveOption),"@charset \"UTF-8\";");
+            }
+            const QByteArray bytes=text.toUtf8();
+            if(bytes.size()>16*1024*1024||text.contains(QChar(0)))throw std::runtime_error("Text resource exceeds 16 MiB or contains NUL");
+            if(sourceType_=="application/xhtml+xml")EpubArchive::validateXhtml(bytes);
+            drafts_.insert(sourcePath_,bytes);handler_->setDraft(sourcePath_,bytes);
+            unsaved_=true;
+        } catch(const std::exception &e){showError(tr("Код не применён: %1").arg(QString::fromUtf8(e.what())));return;}
+    }
+    sourceEditing_=false;
+    sourceDock_->setFeatures(QDockWidget::DockWidgetClosable|QDockWidget::DockWidgetMovable|QDockWidget::DockWidgetFloatable);
+    source_->document()->setModified(false);
+    if(apply&&changed){resetSearch();refreshStyles();loadResource(currentItem_);}
+    else {updateSourceFromDisk();setBusy(false);if(ready_)view_->setFocus();}
+}
+
+void MainWindow::showSettings() {
+    QDialog dialog(this);dialog.setWindowTitle(tr("Настройки BookForge EPUB"));
+    auto *form=new QFormLayout(&dialog);
+    auto *theme=new QComboBox(&dialog);
+    theme->addItem(tr("Системная"),"system");theme->addItem(tr("Светлая"),"light");theme->addItem(tr("Тёмная"),"dark");
+    theme->setCurrentIndex(qMax(0,theme->findData(theme_)));
+    auto *autoUpdate=new QCheckBox(tr("Автоматически проверять обновления GitHub (раз в сутки)"),&dialog);autoUpdate->setChecked(QSettings().value("updates/automatic",true).toBool());
+    auto *darkPage=new QCheckBox(tr("Тёмная подложка в редакторе (не сохраняется в EPUB)"),&dialog);darkPage->setChecked(darkPage_);
+    auto *zoom=new QSpinBox(&dialog);zoom->setRange(50,300);zoom->setSuffix("%");zoom->setValue(qRound(view_->zoomFactor()*100));
+    form->addRow(tr("Тема интерфейса"),theme);form->addRow(darkPage);form->addRow(tr("Масштаб книги"),zoom);form->addRow(autoUpdate);
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);
+    form->addRow(buttons);
+    connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    if(dialog.exec()!=QDialog::Accepted)return;
+    theme_=theme->currentData().toString();darkPage_=darkPage->isChecked();
+    QSettings settings;settings.setValue("appearance/theme",theme_);settings.setValue("appearance/darkPage",darkPage_);
+    settings.setValue("appearance/zoom",zoom->value());settings.setValue("updates/automatic",autoUpdate->isChecked());
+    view_->setZoomFactor(zoom->value()/100.0);
+    applyTheme();
+}
+
+void MainWindow::applyTheme() {
+    darkTheme_=theme_=="dark"||(theme_=="system"&&systemPalette_.color(QPalette::Window).lightness()<128);
+    QApplication::setStyle("Fusion");
+    QPalette palette=systemPalette_;
+    if(theme_=="light")palette=QApplication::style()->standardPalette();
+    if(darkTheme_) {
+        palette.setColor(QPalette::Window,QColor("#242933"));
+        palette.setColor(QPalette::WindowText,QColor("#edf1f6"));
+        palette.setColor(QPalette::Base,QColor("#1b1f27"));
+        palette.setColor(QPalette::AlternateBase,QColor("#2d3440"));
+        palette.setColor(QPalette::Text,QColor("#edf1f6"));
+        palette.setColor(QPalette::Button,QColor("#313946"));
+        palette.setColor(QPalette::ButtonText,QColor("#edf1f6"));
+        palette.setColor(QPalette::Mid,QColor("#4d586b"));
+        palette.setColor(QPalette::Dark,QColor("#161a21"));
+        palette.setColor(QPalette::Highlight,QColor("#3977c6"));
+        palette.setColor(QPalette::HighlightedText,Qt::white);
+        palette.setColor(QPalette::ToolTipBase,QColor("#303846"));
+        palette.setColor(QPalette::ToolTipText,QColor("#edf1f6"));
+        palette.setColor(QPalette::Disabled,QPalette::Text,QColor("#8992a2"));
+        palette.setColor(QPalette::Disabled,QPalette::ButtonText,QColor("#8992a2"));
+    }
+    QApplication::setPalette(palette);
+    setStyleSheet("QFrame#toolGroup { border: 1px solid palette(mid); border-radius: 6px; }"
+                  "QToolButton { border-radius: 4px; }"
+                  "QToolButton:hover { background: palette(midlight); }"
+                  "QToolButton:checked { background: palette(highlight); color: palette(highlighted-text); }"
+                  "QToolButton:disabled { background: transparent; }");
+    for(auto it=iconActions_.cbegin();it!=iconActions_.cend();++it)
+        it.value()->setIcon(toolbarIcon(it.key(),palette.color(QPalette::WindowText)));
+    highlighter_->setDark(darkTheme_);
+    view_->setZoomFactor(qBound(0.5,QSettings().value("appearance/zoom",100).toInt()/100.0,3.0));
+    updateDarkPreview();
+}
+
+void MainWindow::updateDarkPreview() {
+    page_->setBackgroundColor(darkPage_?QColor("#20242c"):Qt::white);
+    if(ready_)page_->runJavaScript(darkPage_?"BookForge.setDark(true)":"BookForge.setDark(false)",world);
+}
+
+QTreeWidgetItem *MainWindow::itemForEntry(const QString &entry) const {
+    QTreeWidgetItemIterator it(tree_);
+    while(*it) {
+        const auto data=(*it)->data(0,ResourceRole);
+        if(data.isValid()&&data.toInt()>=0&&data.toInt()<book_.resources.size()) {
+            const auto &r=book_.resources.at(data.toInt());
+            if(r.sourceEditable()&&r.archivePath==entry)return *it;
+        }
+        ++it;
+    }
+    return nullptr;
+}
+
+void MainWindow::followLink(const QString &href) {
+    const QUrl url=BookSchemeHandler::urlFor(active_).resolved(QUrl(href,QUrl::StrictMode));
+    if(!url.isValid()||url.scheme()!="bookforge"||url.host()!="book") {
+        statusBar()->showMessage(tr("Внешние ссылки не открываются из редактора: %1").arg(href),6000);
+        return;
+    }
+    const QString entry=url.path(QUrl::FullyDecoded).mid(1);
+    auto *target=itemForEntry(entry);
+    if(!target||!book_.resources.at(target->data(0,ResourceRole).toInt()).editable()){statusBar()->showMessage(tr("Раздел по ссылке не найден: %1").arg(entry),6000);return;}
+    navigation_.append({active_,QString()});
+    navigateTo(entry,url.fragment(QUrl::FullyDecoded));
+}
+
+void MainWindow::navigateTo(const QString &entry,const QString &fragment) {
+    if(busy_||sourceEditing_)return;
+    auto *target=itemForEntry(entry);
+    if(!target)return;
+    pendingFragment_=fragment;
+    if(entry==active_) {jumpToFragment();refreshUi();pollState();return;}
+    capture([this,target](bool ok){
+        if(!ok){pendingFragment_.clear();return;}
+        QSignalBlocker block(tree_);tree_->setCurrentItem(target);
+        tree_->scrollToItem(target);
+        loadResource(target);
+    });
+}
+
+void MainWindow::jumpToFragment() {
+    if(!ready_)return;
+    // No action for ordinary chapter open; same-file empty links scroll to top.
+    const auto fragment=std::exchange(pendingFragment_,QString());
+    const auto args=QJsonDocument(QJsonArray{fragment}).toJson(QJsonDocument::Compact);
+    const auto token=generation_;
+    page_->runJavaScript("BookForge.jumpTo(..."+QString::fromUtf8(args)+")",world,
+        [guard=QPointer<MainWindow>(this),token,fragment](const QVariant &v){
+            if(guard&&token==guard->generation_&&!v.toBool()&&!fragment.isEmpty())
+                guard->statusBar()->showMessage(guard->tr("Якорь не найден: %1").arg(fragment),5000);
+        });
+}
+
+void MainWindow::showOutline() {
+    outlineDock_->setVisible(!outlineDock_->isVisible());
+    if(outlineDock_->isVisible())refreshOutline();
+}
+
+void MainWindow::refreshOutline() {
+    if(!ready_||!outlineDock_->isVisible())return;
+    const auto token=generation_;
+    page_->runJavaScript("BookForge.outline()",world,[guard=QPointer<MainWindow>(this),token](const QVariant &v){
+        if(!guard||token!=guard->generation_)return;
+        auto *tree=guard->outline_;tree->clear();
+        QList<QPair<int,QTreeWidgetItem*>> stack;
+        for(const auto &item:v.toList()){
+            const auto m=item.toMap();const int level=m.value("level").toInt();
+            while(!stack.isEmpty()&&stack.last().first>=level)stack.removeLast();
+            const QString label=QString("H%1  %2").arg(level).arg(m.value("text").toString().left(150));
+            auto *node=stack.isEmpty()?new QTreeWidgetItem(tree,{label}):new QTreeWidgetItem(stack.last().second,{label});
+            node->setData(0,Qt::UserRole,m.value("index"));
+            stack.append({level,node});
+        }
+        tree->expandAll();
+    });
+}
