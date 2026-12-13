@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QSet>
 #include <QXmlStreamReader>
+#include <QRegularExpression>
 #include <QUrl>
 #include <QSaveFile>
 #include <QStringDecoder>
@@ -206,6 +207,20 @@ void verifyUnchanged(zip_t *before, zip_t *after, zip_uint64_t i, zip_uint64_t j
 }
 }
 
+
+QByteArray normalizeExportXhtml(QByteArray data) {
+    QString text = QString::fromUtf8(data);
+    if (!text.left(512).contains("<!DOCTYPE", Qt::CaseInsensitive)) {
+        const QString doctype = "<!DOCTYPE html PUBLIC \\\"-//W3C//DTD XHTML 1.1//EN\\\" \\\"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\\\">\\n";
+        text.replace("<?xml version=\\\"1.0\\\" encoding=\\\"UTF-8\\\"?>", "<?xml version=\\\"1.0\\\" encoding=\\\"UTF-8\\\"?>\\n" + doctype);
+    }
+    text.replace(QRegularExpression("<p\\\\b[^>]*>\\\\s*<ul\\\\b", QRegularExpression::CaseInsensitiveOption), "<ul");
+    text.replace(QRegularExpression("</ul>\\\\s*</p>", QRegularExpression::CaseInsensitiveOption), "</ul>");
+    text.replace(QRegularExpression("(<meta\\\\b[^>]*name=\\\"viewport\\\"[^>]*content=\\\"[^\\\"]*width=)-\\\\d+", QRegularExpression::CaseInsensitiveOption), "\\\\1device-width");
+    text.replace(QRegularExpression("(<meta\\\\b[^>]*content=\\\"[^\\\"]*width=)-\\\\d+([^\\\"]*\\\"[^>]*name=\\\"viewport\\\")", QRegularExpression::CaseInsensitiveOption), "\\\\1device-width\\\\2");
+    return text.toUtf8();
+}
+
 void EpubArchive::save(const QString &source, const QString &destination,
                        const QHash<QString, QByteArray> &changes) {
     const QString sourceName = QFileInfo(source).absoluteFilePath();
@@ -222,7 +237,10 @@ void EpubArchive::save(const QString &source, const QString &destination,
     if (!changes.isEmpty()) {
         const auto book = inspect(source);
         auto archive = openZip(staging, 0);
-        for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+        QHash<QString, QByteArray> normalizedChanges = changes;
+        for (auto it = normalizedChanges.begin(); it != normalizedChanges.end(); ++it) {
+            if (it.key().endsWith(".xhtml", Qt::CaseInsensitive) || it.key().endsWith(".html", Qt::CaseInsensitive))
+                it.value() = normalizeExportXhtml(it.value());
             const auto allowed = std::find_if(book.resources.cbegin(), book.resources.cend(),
                 [&](const EpubResource &r) { return r.sourceEditable() && r.archivePath == it.key(); });
             if (it.key() == book.packagePath) BookTools::validateMetadataChange(readEntry(original.get(),book.packagePath),it.value());
@@ -263,8 +281,8 @@ void EpubArchive::save(const QString &source, const QString &destination,
         throw std::runtime_error("EPUB member count changed unexpectedly");
     for (zip_int64_t i = 0, count = zip_get_num_entries(original.get(), 0); i < count; ++i) {
         const QString name = QString::fromUtf8(zip_get_name(original.get(), i, 0));
-        if (!changes.contains(name)) verifyUnchanged(original.get(), result.get(), i, i);
-        else if (readEntry(result.get(), name) != changes.value(name))
+        if (!normalizedChanges.contains(name)) verifyUnchanged(original.get(), result.get(), i, i);
+        else if (readEntry(result.get(), name) != normalizedChanges.value(name))
             throw std::runtime_error("Edited chapter failed verification");
     }
     inspect(staging);
