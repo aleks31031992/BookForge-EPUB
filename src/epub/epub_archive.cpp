@@ -211,13 +211,14 @@ void verifyUnchanged(zip_t *before, zip_t *after, zip_uint64_t i, zip_uint64_t j
 QByteArray normalizeExportXhtml(QByteArray data) {
     QString text = QString::fromUtf8(data);
     if (!text.left(512).contains("<!DOCTYPE", Qt::CaseInsensitive)) {
-        const QString doctype = "<!DOCTYPE html PUBLIC \\\"-//W3C//DTD XHTML 1.1//EN\\\" \\\"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\\\">\\n";
-        text.replace("<?xml version=\\\"1.0\\\" encoding=\\\"UTF-8\\\"?>", "<?xml version=\\\"1.0\\\" encoding=\\\"UTF-8\\\"?>\\n" + doctype);
+        const QString doctype = R"(<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">
+)";
+        text.replace("<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + doctype);
     }
-    text.replace(QRegularExpression("<p\\\\b[^>]*>\\\\s*<ul\\\\b", QRegularExpression::CaseInsensitiveOption), "<ul");
-    text.replace(QRegularExpression("</ul>\\\\s*</p>", QRegularExpression::CaseInsensitiveOption), "</ul>");
-    text.replace(QRegularExpression("(<meta\\\\b[^>]*name=\\\"viewport\\\"[^>]*content=\\\"[^\\\"]*width=)-\\\\d+", QRegularExpression::CaseInsensitiveOption), "\\\\1device-width");
-    text.replace(QRegularExpression("(<meta\\\\b[^>]*content=\\\"[^\\\"]*width=)-\\\\d+([^\\\"]*\\\"[^>]*name=\\\"viewport\\\")", QRegularExpression::CaseInsensitiveOption), "\\\\1device-width\\\\2");
+    text.replace(QRegularExpression(R"(<p\b[^>]*>\s*<ul\b)", QRegularExpression::CaseInsensitiveOption), "<ul");
+    text.replace(QRegularExpression(R"(</ul>\s*</p>)", QRegularExpression::CaseInsensitiveOption), "</ul");
+    text.replace(QRegularExpression(R"((<meta\b[^>]*name="viewport"[^>]*content="[^"]*width=)-\d+)", QRegularExpression::CaseInsensitiveOption), "\\1device-width");
+    text.replace(QRegularExpression(R"((<meta\b[^>]*content="[^"]*width=)-\d+([^"]*"[^>]*name="viewport"))", QRegularExpression::CaseInsensitiveOption), "\\1device-width\\2");
     return text.toUtf8();
 }
 
