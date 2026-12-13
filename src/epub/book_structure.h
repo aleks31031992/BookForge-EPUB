@@ -10,6 +10,8 @@ struct Edit {
     QString target; // open this chapter after committing the private snapshot
     QString resource; // newly created resource, if applicable
 };
+struct Issue { bool error; QString path,message; };
+QList<Issue> validate(const QString &snapshot);
 QString relativeUrl(const QString &from,const QString &to,const QString &fragment={});
 Edit split(const QString &snapshot,const QString &entry,const QVariantList &elementPath,const QString &tag);
 Edit merge(const QString &snapshot,const QString &first,const QString &second);

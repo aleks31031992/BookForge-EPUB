@@ -226,4 +226,58 @@ QList<QPair<int,QString>> headings(const QByteArray &xhtml){
         auto n=e.localName();if(n.size()==2&&n[0]=='h'&&n[1]>='1'&&n[1]<='6'&&(!e.text().trimmed().isEmpty()||!e.elementsByTagNameNS(xhtmlNs,"img").isEmpty()))out.append({n[1].digitValue(),e.text().simplified()});
     }return out;
 }
+QList<Issue> validate(const QString &snapshot){
+    QList<Issue> out;auto issue=[&](bool error,const QString &path,const QString &message){if(out.size()<10000)out.append({error,path,message});};
+    try{
+        if(!EpubArchive::validMimetype(snapshot))issue(true,"mimetype","mimetype должен быть первым несжатым файлом application/epub+zip.");
+        const auto book=EpubArchive::inspect(snapshot);const auto paths=EpubArchive::entryPaths(snapshot);
+        QSet<QString> files;for(const auto &p:paths){if(files.contains(p))issue(true,p,"Повторяющийся путь в ZIP.");files.insert(p);}
+        auto package=parse(EpubArchive::read(snapshot,book.packagePath));auto root=package.documentElement();
+        auto m=manifest(package),sp=spine(package);const bool epub3=root.attribute("version").startsWith("3");QSet<QString> idsSeen,resources;bool hasNav=false,hasNcx=false;
+        if(book.title.trimmed().isEmpty())issue(true,book.packagePath,"Отсутствует название книги (dc:title).");
+        if(child(root,"metadata").elementsByTagNameNS("http://purl.org/dc/elements/1.1/","language").isEmpty())issue(true,book.packagePath,"Отсутствует язык книги (dc:language).");
+        const auto unique=root.attribute("unique-identifier");if(unique.isEmpty()||!ids(root).contains(unique))issue(true,book.packagePath,"Не найден основной идентификатор книги.");
+        for(auto e=m.firstChildElement();!e.isNull();e=e.nextSiblingElement()){
+            if(e.localName()!="item")continue;const auto id=e.attribute("id"),href=e.attribute("href"),mime=e.attribute("media-type");
+            if(id.isEmpty()||href.isEmpty()||mime.isEmpty())issue(true,book.packagePath,"У элемента manifest отсутствует id, href или media-type.");
+            if(idsSeen.contains(id))issue(true,book.packagePath,"Повторяющийся ID манифеста: "+id);idsSeen.insert(id);
+            const auto link=resolve(book.packagePath,href);
+            if(link.local){if(!files.contains(link.path))issue(true,link.path,"Ресурс манифеста отсутствует в EPUB.");if(resources.contains(link.path))issue(true,link.path,"Один ресурс указан в манифесте несколько раз.");resources.insert(link.path);}
+            if(e.attribute("properties").split(QRegularExpression("\\s+"),Qt::SkipEmptyParts).contains("nav"))hasNav=true;
+            if(mime=="application/x-dtbncx+xml")hasNcx=true;
+        }
+        if(epub3&&!hasNav)issue(true,book.packagePath,"EPUB 3: отсутствует навигационный документ nav.");
+        if(!epub3&&!hasNcx)issue(true,book.packagePath,"EPUB 2: отсутствует оглавление NCX.");
+        if(book.readingOrder.isEmpty())issue(true,book.packagePath,"Порядок чтения (spine) пуст.");
+        for(const auto &id:book.readingOrder)if(!idsSeen.contains(id))issue(true,book.packagePath,"spine ссылается на отсутствующий ID: "+id);
+        QHash<QString,QSet<QString>> anchors;QStringList documents;
+        for(const auto &r:book.resources){
+            if(r.archivePath.isEmpty()||!files.contains(r.archivePath))continue;
+            if(r.mediaType!="application/xhtml+xml"&&r.mediaType!="application/x-dtbncx+xml"&&r.mediaType!="image/svg+xml")continue;
+            try{
+                const auto bytes=EpubArchive::read(snapshot,r.archivePath);if(r.editable())EpubArchive::validateXhtml(bytes);
+                auto doc=parse(bytes);QSet<QString> keys;
+                for(const auto &e:elements(doc.documentElement())){
+                    const auto id=e.attribute("id");if(!id.isEmpty()){if(keys.contains(id))issue(true,r.archivePath,"Повторяющийся ID: "+id);keys.insert(id);}
+                    if(e.localName()=="a"&&!e.attribute("name").isEmpty())keys.insert(e.attribute("name"));
+                    if(e.localName()=="img"&&!e.hasAttribute("alt"))issue(false,r.archivePath,"Изображение без атрибута alt.");
+                }
+                anchors[r.archivePath]=keys;documents.append(r.archivePath);
+            }catch(const std::exception &e){issue(true,r.archivePath,"Некорректный XML/XHTML: "+QString::fromUtf8(e.what()));}
+        }
+        for(const auto &path:documents){
+            auto doc=parse(EpubArchive::read(snapshot,path));
+            for(const auto &e:elements(doc.documentElement())){
+                auto attributes=e.attributes();for(int i=0;i<attributes.count();++i){
+                    auto a=attributes.item(i).toAttr();const auto key=a.localName();
+                    if(key!="href"&&key!="src"&&key!="poster"&&key!="data"&&key!="longdesc")continue;
+                    const auto l=resolve(path,a.value());if(!l.local||a.value().isEmpty())continue;
+                    if(!files.contains(l.path))issue(true,path,"Ссылка на отсутствующий файл: "+a.value());
+                    else if(!l.fragment.isEmpty()&&anchors.contains(l.path)&&!anchors.value(l.path).contains(l.fragment)&&!l.fragment.startsWith("epubcfi("))issue(true,path,"Не найден якорь: "+a.value());
+                    else if(!resources.contains(l.path)&&l.path!=book.packagePath)issue(false,path,"Ресурс по ссылке не указан в манифесте: "+a.value());
+                }
+            }
+        }
+    }catch(const std::exception &e){issue(true,{},QString::fromUtf8(e.what()));}return out;
+}
 }

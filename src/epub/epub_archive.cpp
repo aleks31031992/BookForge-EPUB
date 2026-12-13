@@ -284,6 +284,10 @@ void EpubArchive::save(const QString &source, const QString &destination,
 }
 
 
+bool EpubArchive::validMimetype(const QString &filePath){
+    auto zip=openZip(filePath,ZIP_RDONLY);zip_stat_t stat{};
+    return !zip_stat_index(zip.get(),0,0,&stat)&&stat.name&&QByteArray(stat.name)=="mimetype"&&stat.comp_method==ZIP_CM_STORE&&readEntry(zip.get(),"mimetype")=="application/epub+zip";
+}
 QStringList EpubArchive::entryPaths(const QString &filePath) {
     auto archive=openZip(filePath,ZIP_RDONLY);QStringList out;
     for(zip_int64_t i=0,n=zip_get_num_entries(archive.get(),0);i<n;++i){

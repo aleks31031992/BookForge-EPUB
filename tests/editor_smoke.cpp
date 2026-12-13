@@ -25,6 +25,7 @@
 #include <QElapsedTimer>
 #include <QThread>
 #include <functional>
+#include <algorithm>
 #include <QVariant>
 #include <QWebEngineProfile>
 #include <QWebEngineScript>
@@ -153,6 +154,8 @@ int main(int argc, char **argv) {
         require(EpubArchive::inspect(metaTarget).title=="New & title"&&EpubArchive::read(metaTarget,entry)==firstOriginal,"Metadata EPUB round trip failed");
 
 
+        const auto validation=BookStructure::validate(source);
+        require(std::any_of(validation.cbegin(),validation.cend(),[](const BookStructure::Issue &i){return i.error&&i.message.contains("nav");}),"Validator missed missing navigation");
         // Structural edits are validated in a fresh snapshot, not in the opened original.
         const auto split=BookStructure::split(source,entry,{0,2},"p");
         const auto splitTarget=dir.filePath("split.epub");
@@ -242,6 +245,11 @@ int main(int argc, char **argv) {
         require(eval(*page,R"JS((()=>{const t=document.getElementById('t'),n=t.cloneNode(true);n.id='second-table';for(const c of n.querySelectorAll('td,th'))c.textContent='extra';t.after(n);BookForge.jumpTo('second-table');const c=t.rows[0].cells[0];getSelection().collapse(c,0);document.dispatchEvent(new Event('selectionchange'));return true})())JS").toBool(),"Cannot prepare adjacent table");
         run(*page,"BookForge.command('table:joinNext')");
         require(eval(*page,"document.querySelectorAll('table').length===1&&document.getElementById('t').rows.length===6&&document.getElementById('second-table').localName==='span'").toBool(),"Join tables failed");
+        require(eval(*page,R"JS((()=>{const t=document.getElementById('t');return BookForge.selectCells(t.rows[0].cells[0],t.rows[0].cells[1])})())JS").toBool(),"Select cells for lists failed");
+        run(*page,"BookForge.command('insertOrderedList')");
+        require(eval(*page,R"JS((()=>{const r=document.getElementById('t').rows[0];return !!r.cells[0].querySelector(':scope > ol > li')&&!!r.cells[1].querySelector(':scope > ol > li')&&!r.cells[2].querySelector('ol')&&r.cells[0].querySelector('ol').start===1&&r.cells[1].querySelector('ol').start===1})())JS").toBool(),"Independent ordered lists failed");
+        run(*page,"BookForge.command('listMarker','square')");
+        require(eval(*page,"document.querySelectorAll('#t td > ul').length===2").toBool(),"Independent unordered lists failed");
         require(eval(*page,"BookForge.jumpTo('last')").toBool(),"Anchor jump failed");
         // Explicit click on an internal hyperlink emits a relative EPUB target, not external navigation.
         require(eval(*page,R"JS((()=>{const a=document.querySelector('#anchor a');

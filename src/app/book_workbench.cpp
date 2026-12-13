@@ -36,6 +36,10 @@
 #include <QTextDocument>
 #include <QCheckBox>
 #include <QRegularExpression>
+#include <QProcess>
+#include <QSettings>
+#include <QVBoxLayout>
+#include <QListWidget>
 #include <QWebEngineView>
 #include <stdexcept>
 
@@ -281,5 +285,36 @@ void MainWindow::editTableWidth(){
         form->addRow(self->tr("Единицы"),unit);form->addRow(self->tr("Ширина"),width);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dlg);form->addRow(buttons);QObject::connect(buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);QObject::connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
         if(dlg.exec()==QDialog::Accepted){const auto u=unit->currentData().toString();self->command("table:tableWidth",u=="auto"?u:QString::number(width->value(),'g',8)+u);}
+    });
+}
+
+void MainWindow::validateBook(){
+    if(!session_||busy_||sourceEditing_||rendererLost_)return;
+    capture([this](bool ok){
+        if(!ok)return;setBusy(true);
+        try{
+            QTemporaryDir tmp;if(!tmp.isValid())throw std::runtime_error("Cannot create validation snapshot");
+            const auto path=tmp.filePath("validate.epub");if(drafts_.isEmpty()){if(!QFile::copy(snapshot_,path))throw std::runtime_error("Cannot copy EPUB");}else EpubArchive::save(snapshot_,path,drafts_);
+            const auto issues=BookStructure::validate(path);setBusy(false);
+            QDialog dlg(this);dlg.setWindowTitle(tr("Проверка EPUB"));dlg.resize(900,580);auto *layout=new QVBoxLayout(&dlg);int errors=0,warnings=0;for(const auto &i:issues)i.error?++errors:++warnings;
+            auto *summary=new QLabel(tr("Встроенная проверка: ошибок %1, предупреждений %2").arg(errors).arg(warnings),&dlg);layout->addWidget(summary);
+            auto *info=new QLabel(tr("Проверяются структура контейнера, манифест, порядок чтения, XHTML, ссылки и якоря. Для проверки полного стандарта используйте EPUBCheck."),&dlg);info->setWordWrap(true);layout->addWidget(info);
+            auto *list=new QListWidget(&dlg);list->setObjectName("epubValidationIssues");list->setAlternatingRowColors(true);
+            for(const auto &i:issues){auto *item=new QListWidgetItem((i.error?tr("Ошибка"):tr("Предупреждение"))+" • "+i.path+" — "+i.message,list);item->setData(Qt::UserRole,i.path);item->setToolTip(i.message);}
+            if(issues.isEmpty())new QListWidgetItem(tr("Ошибок встроенной проверки не найдено."),list);
+            layout->addWidget(list,2);auto *external=new QPushButton(tr("Запустить EPUBCheck (.jar)…"),&dlg);layout->addWidget(external);
+            auto *output=new QPlainTextEdit(&dlg);output->setReadOnly(true);output->setPlaceholderText(tr("Здесь появится отчёт EPUBCheck (требуется Java и установленный EPUBCheck)."));layout->addWidget(output,1);
+            auto *process=new QProcess(&dlg);process->setProcessChannelMode(QProcess::MergedChannels);
+            connect(process,&QProcess::readyReadStandardOutput,&dlg,[=]{output->appendPlainText(QString::fromUtf8(process->readAllStandardOutput()));});
+            connect(process,&QProcess::errorOccurred,&dlg,[=](QProcess::ProcessError){output->appendPlainText(process->errorString());external->setEnabled(true);});
+            connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),&dlg,[=](int code,QProcess::ExitStatus){output->appendPlainText(tr("EPUBCheck завершён. Код: %1").arg(code));external->setEnabled(true);});
+            connect(external,&QPushButton::clicked,&dlg,[&,process,external,output]{
+                const auto jar=QFileDialog::getOpenFileName(&dlg,tr("Выберите epubcheck.jar"),QSettings().value("validation/epubcheckJar").toString(),tr("Java JAR (*.jar)"));if(jar.isEmpty())return;
+                QSettings().setValue("validation/epubcheckJar",jar);output->clear();external->setEnabled(false);process->start("java",{"-jar",jar,path});
+            });
+            QString target;connect(list,&QListWidget::itemDoubleClicked,&dlg,[&](QListWidgetItem *item){const auto p=item->data(Qt::UserRole).toString();if(itemForEntry(p)){target=p;dlg.accept();}});
+            auto *close=new QDialogButtonBox(QDialogButtonBox::Close,&dlg);layout->addWidget(close);connect(close,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+            dlg.exec();if(process->state()!=QProcess::NotRunning){process->kill();process->waitForFinished(3000);}if(!target.isEmpty())navigateTo(target,{});
+        }catch(const std::exception &e){setBusy(false);showError(QString::fromUtf8(e.what()));}
     });
 }

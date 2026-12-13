@@ -80,6 +80,7 @@ void draw(QPainter &p,const QString &id,QColor ink) {
     else if(id=="image"){rect(3,4,18,16);p.drawEllipse(QPointF(8,9),2,2);path({{4,18},{11,11},{15,15},{18,12},{20,17}});}
     else if(id=="splitChapter"){rect(3,3,18,18);line(5,12,19,12);arrow(12,9,0,-5);arrow(12,15,0,5);}
     else if(id=="globalStyles"){rect(3,4,18,16);text("Aa",11,true);}
+    else if(id=="validate"){rect(4,3,16,18);path({{7,12},{10,15},{17,8}});}
     else if(id=="find"){p.drawEllipse(QPointF(10,10),6,6);line(14,14,20,20);}
     else if(id=="back"){arrow(20,12,-15,0);}
     else if(id=="outline"){rect(4,3,16,18);line(8,7,16,7);line(8,12,16,12);line(8,17,16,17);}

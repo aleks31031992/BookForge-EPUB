@@ -28,6 +28,7 @@ struct EpubBook {
 class EpubArchive {
 public:
     static EpubBook inspect(const QString &filePath);
+    static bool validMimetype(const QString &filePath);
     static QStringList entryPaths(const QString &filePath);
     static void saveStructure(const QString &source,const QString &destination,const QHash<QString,QByteArray> &changes,const QHash<QString,QByteArray> &additions,const QStringList &removals);
     static QByteArray read(const QString &filePath, const QString &entry);

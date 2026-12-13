@@ -454,6 +454,7 @@ void MainWindow::refreshUi() {
     open_->setEnabled(!busy_ && !sourceEditing_);
     if(recentMenu_)recentMenu_->setEnabled(!busy_&&!sourceEditing_);
     if(metadataAction_)metadataAction_->setEnabled(session_&&!busy_&&!sourceEditing_&&!rendererLost_);
+    if(validatorAction_)validatorAction_->setEnabled(session_&&!busy_&&!sourceEditing_&&!rendererLost_);
     if(stylesAction_)stylesAction_->setEnabled(session_&&!sourceEditing_&&!rendererLost_);
     if(stylesPanel_)stylesPanel_->setEnabled(session_&&!busy_&&!sourceEditing_&&!rendererLost_);
     if(searchAction_)searchAction_->setEnabled(session_&&!busy_&&!rendererLost_);

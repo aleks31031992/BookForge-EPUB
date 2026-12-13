@@ -71,6 +71,7 @@ void MainWindow::buildWorkspaceTools(QMenu *file,QMenu *edit,QMenu *view,QToolBa
     connect(recentMenu_,&QMenu::aboutToShow,this,&MainWindow::refreshRecent);refreshRecent();
     auto *bookMenu=menuBar()->addMenu(tr("Книга"));
     metadataAction_=bookMenu->addAction(tr("Метаданные книги…"),QKeySequence("Ctrl+Shift+M"),this,&MainWindow::editMetadata);
+    validatorAction_=bookMenu->addAction(tr("Проверить EPUB…"),QKeySequence("F7"),this,&MainWindow::validateBook);validatorAction_->setObjectName("validatorAction");top->insertAction(settingsAction_,validatorAction_);addIconAction("validate",validatorAction_);
     metadataAction_->setObjectName("metadataAction");top->insertAction(settingsAction_,metadataAction_);addIconAction("metadata",metadataAction_);
     stylesDock_=new QDockWidget(tr("Стили CSS"),this);stylesDock_->setObjectName("stylesDock");
     stylesPanel_=new StylePanel([this](const QString &path,const QString &before,const QString &after){applyStyle(path,before,after);},stylesDock_);

@@ -113,6 +113,7 @@ private:
     void rememberRecent(const QString &path);
     void refreshRecent();
     void editMetadata();
+    void validateBook();
     void refreshStyles();
     void applyStyle(const QString &path,const QString &before,const QString &after);
     QByteArray resourceBytes(const QString &entry) const;
@@ -132,7 +133,7 @@ private:
 
 
     QMenu *recentMenu_ = nullptr;
-    QAction *metadataAction_ = nullptr;
+    QAction *metadataAction_ = nullptr,*validatorAction_=nullptr;
     QAction *stylesAction_ = nullptr;
     QAction *searchAction_ = nullptr;
     QAction *replaceAction_ = nullptr;

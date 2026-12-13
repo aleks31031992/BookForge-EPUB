@@ -430,10 +430,37 @@
         const [property,value]=setting;cell.style[property]=value;
         if(property==="textAlign")for(const b of cell.querySelectorAll("p,h1,h2,h3,h4,h5,h6,div,li,blockquote"))if(b.closest("td,th")===cell)b.style.textAlign=value;
     }
+    const markerStyles={disc:"disc",circle:"circle",square:"square",triangle:'"▸ "',diamond:'"◆ "',arrow:'"➜ "',dash:'"– "',check:'"✓ "'};
+    function listInCell(cell,ordered,marker){
+        if(marker!==null&&!(marker in markerStyles))throw new Error("Неизвестный маркер.");
+        const list=$(ordered?"ol":"ul");if(marker!==null)list.style.listStyleType=markerStyles[marker];
+        let inline=null;
+        const blocks=new Set(["p","h1","h2","h3","h4","h5","h6","div","blockquote","pre","figure","table","section"]);
+        function finish(){if(!inline)return;if(inline.textContent.trim()||inline.querySelector("img,svg,br,[id]")){removeListPrefix(inline);list.appendChild(inline);}inline=null;}
+        for(const node of Array.from(cell.childNodes)){
+            if(node.nodeType===Node.ELEMENT_NODE&&["ol","ul"].includes(node.localName)){
+                finish();if(node.id){const anchor=$("span");anchor.id=node.id;const first=node.querySelector("li");if(first)first.prepend(anchor);}
+                for(const li of Array.from(node.children)){if(li.localName!=="li")continue;li.removeAttribute("value");removeListPrefix(li);list.appendChild(li);}
+                node.remove();
+            }else if(node.nodeType===Node.ELEMENT_NODE&&blocks.has(node.localName)){
+                finish();const li=$("li");removeListPrefix(node);li.appendChild(node);list.appendChild(li);
+            }else if(node.nodeType===Node.ELEMENT_NODE&&node.localName==="br"){
+                finish();node.remove();
+            }else{
+                if(!inline)inline=$("li");inline.appendChild(node);
+            }
+        }
+        finish();if(!list.children.length){const li=$("li");li.appendChild($("br"));list.appendChild(li);}
+        cell.replaceChildren(list);
+    }
     function selectedCellsCommand(name,value) {
         const selected=cellSelection;
         const cellStyles={"table:cellColor":"backgroundColor","table:cellAlign":"verticalAlign",
             "table:cellPadding":"padding","table:cellBorder":"borderWidth"};
+        if(["insertOrderedList","insertUnorderedList","listMarker"].includes(name)){
+            for(const cell of selected.cells)listInCell(cell,name==="insertOrderedList",name==="listMarker"?String(value):null);
+            placeCaret(selected.start);return true;
+        }
         if(["table:header","table:makeHeader","table:makeData"].includes(name)){
             const tag=name==="table:makeData"?"td":name==="table:makeHeader"||Array.from(selected.cells).some(c=>c.localName==="td")?"th":"td";
             const {table,top,bottom,left,right}=selected;
@@ -742,7 +769,7 @@
             for(const b of selectedBlocks()){const l=b.closest("ul");if(l)lists.add(l);}
             if(r)for(const l of body.querySelectorAll("ul"))if(r.intersectsNode(l))lists.add(l);
             const c=elementAtCaret()?.closest("ul");if(c)lists.add(c);
-            const styles={disc:"disc",circle:"circle",square:"square",triangle:'"▸ "',diamond:'"◆ "',arrow:'"➜ "',dash:'"– "',check:'"✓ "'};
+            const styles=markerStyles;
             if(!(marker in styles))throw new Error("Неизвестный маркер.");
             for(const l of lists)l.style.listStyleType=styles[marker];
         }
