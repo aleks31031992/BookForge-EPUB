@@ -486,7 +486,7 @@ void MainWindow::refreshUi() {
     if(source_) source_->setReadOnly(!sourceWritable_ || busy_ || sourcePending_);
     if(cancelSource_)cancelSource_->setVisible(sourceEditing_);
     if(textStyleBar_)textStyleBar_->setEnabled(!busy_&&ready_&&!sourceEditing_);
-    setWindowModified(unsaved_ || currentDirty_ || rendererLost_ || (sourceEditing_ && source_->document()->isModified()));
+    setWindowModified(unsaved_ || currentDirty_ || rendererLost_ || (sourceEditing_ && sourceObservedText_!=sourceCommittedText_));
     status_->setText(sourceEditing_ ? tr("Редактирование кода • %1").arg(sourcePath_) : active_.isEmpty() ? tr("Выберите главу XHTML") :
         busy_ ? tr("Обработка…") : rendererLost_ ? tr("Движок остановлен") :
         ready_ ? tr("Визуальный режим • %1").arg(active_) : tr("Глава недоступна"));
@@ -980,12 +980,12 @@ void MainWindow::buildSourceDock() {
 }
 
 void MainWindow::setSourceText(const QString &text) {
-    if(source_->toPlainText()==text){sourceObservedText_=source_->toPlainText();return;}
+    if(source_->toPlainText()==text){sourceObservedText_=sourceCommittedText_=source_->toPlainText();return;}
     const auto old=source_->verticalScrollBar()->value();
     const auto previous=source_->textCursor();
     QSignalBlocker b(source_);
     source_->setPlainText(text);
-    sourceObservedText_=source_->toPlainText();
+    sourceObservedText_=sourceCommittedText_=source_->toPlainText();
     QTextCursor cursor(source_->document());cursor.setPosition(qMin(previous.anchor(),int(text.size())));cursor.setPosition(qMin(previous.position(),int(text.size())),QTextCursor::KeepAnchor);source_->setTextCursor(cursor);
     sourceLocations_.clear();sourceMapText_.clear();lastSourceTarget_.clear();
     source_->document()->setModified(false);
@@ -1056,7 +1056,7 @@ void MainWindow::beginSourceEdit() {
 void MainWindow::endSourceEdit(bool apply,bool automatic) {
     if(!sourceEditing_||busy_)return;
     sourceTimer_->stop();
-    const bool changed=source_->document()->isModified();
+    const bool changed=source_->toPlainText()!=sourceCommittedText_;
     if(!apply && changed && QMessageBox::question(this,tr("Отмена"),
         tr("Отменить неприменённые изменения кода?"))!=QMessageBox::Yes)return;
     if(apply && changed) {

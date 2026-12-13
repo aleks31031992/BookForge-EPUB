@@ -394,7 +394,8 @@ int main(int argc, char **argv) {
             waitFor([&]{return web->isEnabled()&&!code->isReadOnly()&&eval(*workspacePage,"typeof BookForge!=='undefined' && document.body.textContent.includes('NAD edited')").toBool();},"Source search replacement did not update visual document");
             auto newCode=code->toPlainText();newCode.replace("NAD edited","NAD edited directly");
             code->setPlainText(newCode);
-            waitFor([&]{return web->isEnabled()&&!code->isReadOnly()&&eval(*workspacePage,"typeof BookForge!=='undefined' && document.body.textContent.includes('NAD edited directly')").toBool();},"Automatic direct source edit did not update visual document");
+            try{waitFor([&]{return web->isEnabled()&&!code->isReadOnly()&&eval(*workspacePage,"typeof BookForge!=='undefined' && document.body.textContent.includes('NAD edited directly')").toBool();},"Automatic direct source edit did not update visual document");}
+            catch(...){std::fprintf(stderr,"Direct source diagnostic: enabled=%d readonly=%d modified=%d codeMatches=%d visualMatches=%d\n",int(web->isEnabled()),int(code->isReadOnly()),int(code->document()->isModified()),int(code->toPlainText().contains("NAD edited directly")),int(eval(*workspacePage,"document.body.textContent.includes('NAD edited directly')").toBool()));std::fflush(stderr);throw;}
             const auto validCode=code->toPlainText();code->setPlainText("<bad>");
             QThread::msleep(900);QCoreApplication::processEvents();QThread::msleep(100);QCoreApplication::processEvents();
             require(code->toPlainText()=="<bad>"&&eval(*workspacePage,"document.body.textContent.includes('NAD edited')").toBool(),"Invalid source replaced last valid visual chapter");

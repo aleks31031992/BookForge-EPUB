@@ -253,7 +253,7 @@ void MainWindow::highlightSourceTarget(){
     }
 }
 void MainWindow::syncVisualFromSource(){
-    if(!syncPositions_||!syncPositions_->isChecked()||!source_->hasFocus()||!ready_||busy_||sourcePending_||sourceType_!="application/xhtml+xml"||(sourceEditing_&&source_->document()->isModified()))return;
+    if(!syncPositions_||!syncPositions_->isChecked()||!source_->hasFocus()||!ready_||busy_||sourcePending_||sourceType_!="application/xhtml+xml"||(sourceEditing_&&sourceObservedText_!=sourceCommittedText_))return;
     if(QApplication::mouseButtons()&Qt::LeftButton)return;
     auto target=sourceElementAtCursor();target["select"]=source_->textCursor().hasSelection();if(target.isEmpty()||target==lastSourceTarget_)return;
     lastSourceTarget_=target;visualSourceTarget_=target;
