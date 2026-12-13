@@ -2,6 +2,8 @@
 #include "../src/app/main_window.h"
 #include "../src/epub/epub_archive.h"
 #include "../src/epub/book_tools.h"
+#include "../src/epub/book_structure.h"
+#include <QTabBar>
 
 #include <QApplication>
 #include <QEventLoop>
@@ -84,7 +86,7 @@ void fixture(const QString &path) {
         {"OPS/package.opf", R"(<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test</dc:title><dc:identifier id="id">test</dc:identifier><dc:language>ru</dc:language><dc:creator id="author">Original</dc:creator><meta refines="#author" property="role">aut</meta></metadata><manifest><item id="c1" href="text/chapter%201.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="text/chapter2.xhtml" media-type="application/xhtml+xml"/><item id="css" href="styles/style.css" media-type="text/css"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>)"},
         {"OPS/text/chapter 1.xhtml", R"(<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter</title><link rel="stylesheet" href="../styles/style.css"/><script>document.documentElement.setAttribute('data-executed','yes');</script></head><body><section epub:type="chapter"><p id="formula" class="formula">H2O and NAD+</p><p id="cross">A <em>bold</em> word 42</p><p id="anchor">A <a href="chapter2.xhtml#target">link</a>.</p><table id="t"><tbody><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></tbody></table><p id="last">End</p></section></body></html>)"},
-        {"OPS/text/chapter2.xhtml", R"(<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Untouched</title></head><body><p id="target">Second chapter</p></body></html>)"},
+        {"OPS/text/chapter2.xhtml", R"(<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Untouched</title></head><body><p id="target">Second chapter</p><p><a href="chapter%201.xhtml#anchor">Back</a></p></body></html>)"},
         {"OPS/styles/style.css", ".formula { color: rgb(10, 20, 30); }"}
     };
     // The temporary path created by Qt is ASCII on CI.
@@ -151,6 +153,23 @@ int main(int argc, char **argv) {
         require(EpubArchive::inspect(metaTarget).title=="New & title"&&EpubArchive::read(metaTarget,entry)==firstOriginal,"Metadata EPUB round trip failed");
 
 
+        // Structural edits are validated in a fresh snapshot, not in the opened original.
+        const auto split=BookStructure::split(source,entry,{0,2},"p");
+        const auto splitTarget=dir.filePath("split.epub");
+        EpubArchive::saveStructure(source,splitTarget,split.changes,split.additions,split.removals);
+        require(EpubArchive::inspect(splitTarget).readingOrder.size()==3,"Split did not update spine");
+        require(!EpubArchive::read(splitTarget,entry).contains("id=\"anchor\"")&&EpubArchive::read(splitTarget,split.target).contains("id=\"anchor\""),"Split did not move selected block");
+        require(EpubArchive::read(splitTarget,book.resources[1].archivePath).contains("chapter%201-part.xhtml#anchor"),"Link to moved anchor was not rewritten");
+        const auto merge=BookStructure::merge(splitTarget,entry,split.target);
+        const auto mergedTarget=dir.filePath("merged.epub");
+        EpubArchive::saveStructure(splitTarget,mergedTarget,merge.changes,merge.additions,merge.removals);
+        require(EpubArchive::inspect(mergedTarget).readingOrder.size()==2&&!EpubArchive::entryPaths(mergedTarget).contains(split.target),"Merge left stale resource");
+        require(EpubArchive::read(mergedTarget,entry).contains("id=\"anchor\"")&&EpubArchive::read(mergedTarget,book.resources[1].archivePath).contains("chapter%201.xhtml#anchor"),"Merge lost anchor link");
+        const auto global=BookStructure::globalStyles(mergedTarget,entry);const auto stylesTarget=dir.filePath("common-styles.epub");
+        EpubArchive::saveStructure(mergedTarget,stylesTarget,global.changes,global.additions,global.removals);
+        require(EpubArchive::read(stylesTarget,global.resource).contains("h6")&&EpubArchive::read(stylesTarget,entry).contains("bookforge-global.css")&&EpubArchive::read(stylesTarget,book.resources[1].archivePath).contains("bookforge-global.css"),"Common styles were not linked to every chapter");
+        require(EpubArchive::read(source,entry)==firstOriginal,"Structural operations changed source");
+
         std::unique_ptr<QWebEngineProfile> profile(createBookProfile(nullptr));
         auto *handler = new BookSchemeHandler(profile.get());
         handler->setBook(source, book);
@@ -169,6 +188,16 @@ int main(int argc, char **argv) {
         const auto editor = QString::fromUtf8(js.readAll());
         require(eval(*page, editor).toBool(), "Editor initialization failed");
         require(!eval(*page, "BookForge.capture().changed").toBool(), "Unedited document marked dirty");
+        require(eval(*page,"BookForge.jumpTo('formula')").toBool(),"Cannot select paragraph for formatting");
+        run(*page,"BookForge.command('paragraphBorder',{style:'solid',width:1.5,radius:5,padding:4,color:'#123456'})");
+        require(eval(*page,"document.getElementById('formula').style.borderRadius==='5pt'").toBool(),"Paragraph radius missing");
+        run(*page,"BookForge.command('undo')");
+        require(eval(*page,"BookForge.jumpTo('formula')").toBool(),"Cannot select heading candidate");
+        run(*page,"BookForge.command('formatBlock','h2')");
+        run(*page,"BookForge.command('formatBlock','h1')");
+        require(eval(*page,"document.getElementById('formula').localName==='h1'&&!document.querySelector('h1 h2')").toBool(),"Heading change created nesting");
+        run(*page,"BookForge.command('undo')");
+        run(*page,"BookForge.command('undo')");
         const auto hit=matches.first();
         require(eval(*page,QString("BookForge.selectSearch(%1,%2,%3,'bold word 42')").arg(hit.segment).arg(hit.offset).arg(hit.length)).toBool(),"Visual search selection mapping failed");
         require(eval(*page,"getSelection().toString()").toString()=="bold word 42","Visual regex selection does not span inline formatting");
@@ -194,8 +223,16 @@ int main(int argc, char **argv) {
             last.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,buttons:1}));
             last.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
             return BookForge.state().selectedCells===3 && getSelection().isCollapsed})())JS").toBool(),"Rectangular drag selection failed");
+        run(*page,"BookForge.command('table:makeHeader')");
+        require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].localName==='th'&&r.cells[0].localName==='td'&&r.cells[1].localName==='td')&&BookForge.state().selectedCells===3)JS").toBool(),"Header conversion did not preserve selected column");
+        run(*page,"BookForge.command('table:makeData')");
+        require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].localName==='td')&&BookForge.state().selectedCells===3)JS").toBool(),"TD conversion did not preserve selected column");
         run(*page,"BookForge.command('table:cellColor','#112233')");
         require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].style.backgroundColor==='rgb(17, 34, 51)' && r.cells[0].style.backgroundColor!=='rgb(17, 34, 51)' && r.cells[1].style.backgroundColor!=='rgb(17, 34, 51)'))JS").toBool(),"Column format spilled outside selected cells");
+        // A second compatible table is inserted into the fixture DOM, then merged visually.
+        require(eval(*page,R"JS((()=>{const t=document.getElementById('t'),n=t.cloneNode(true);n.id='second-table';for(const c of n.querySelectorAll('td,th'))c.textContent='extra';t.after(n);BookForge.jumpTo('second-table');const c=t.rows[0].cells[0];getSelection().collapse(c,0);document.dispatchEvent(new Event('selectionchange'));return true})())JS").toBool(),"Cannot prepare adjacent table");
+        run(*page,"BookForge.command('table:joinNext')");
+        require(eval(*page,"document.querySelectorAll('table').length===1&&document.getElementById('t').rows.length===6&&document.getElementById('second-table').localName==='span'").toBool(),"Join tables failed");
         require(eval(*page,"BookForge.jumpTo('last')").toBool(),"Anchor jump failed");
         // Explicit click on an internal hyperlink emits a relative EPUB target, not external navigation.
         require(eval(*page,R"JS((()=>{const a=document.querySelector('#anchor a');

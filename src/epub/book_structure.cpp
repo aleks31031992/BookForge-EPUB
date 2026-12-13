@@ -1,0 +1,229 @@
+#include "book_structure.h"
+#include "book_tools.h"
+#include <QDomDocument>
+#include <QDir>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QSet>
+#include <QUrl>
+#include <stdexcept>
+#include <functional>
+#include <algorithm>
+
+namespace BookStructure {
+namespace {
+const QString opfNs="http://www.idpf.org/2007/opf",xhtmlNs="http://www.w3.org/1999/xhtml";
+void fail(const char *message){throw std::runtime_error(message);}
+QDomDocument parse(const QByteArray &bytes){
+    if(bytes.size()>16*1024*1024)fail("XML resource too large");
+    QDomDocument doc;QDomDocument::ParseOptions options(QDomDocument::ParseOption::UseNamespaceProcessing);
+    options.setFlag(QDomDocument::ParseOption::PreserveSpacingOnlyNodes);
+    if(!doc.setContent(bytes,options))fail("Cannot parse XML resource; structural edit aborted");
+    return doc;
+}
+QByteArray xml(QDomDocument doc){return BookTools::encodeText(doc.toString(-1),true);}
+QDomElement child(QDomElement parent,const QString &name){
+    for(auto e=parent.firstChildElement();!e.isNull();e=e.nextSiblingElement())if(e.localName()==name)return e;
+    return {};
+}
+QList<QDomElement> elements(QDomElement root){
+    QList<QDomElement> out;auto visit=[&](auto &&self,QDomElement e)->void{
+        out.append(e);for(auto n=e.firstChildElement();!n.isNull();n=n.nextSiblingElement())self(self,n);
+    };visit(visit,root);return out;
+}
+QDomElement body(QDomDocument &d){auto e=child(d.documentElement(),"body");if(e.isNull())fail("XHTML body missing");return e;}
+QDomElement manifest(QDomDocument &d){auto e=child(d.documentElement(),"manifest");if(e.isNull())fail("Manifest missing");return e;}
+QDomElement spine(QDomDocument &d){auto e=child(d.documentElement(),"spine");if(e.isNull())fail("Spine missing");return e;}
+QDomElement byId(QDomElement parent,const QString &attribute,const QString &id){
+    for(auto e=parent.firstChildElement();!e.isNull();e=e.nextSiblingElement())if(e.attribute(attribute)==id)return e;
+    return {};
+}
+const EpubResource &resource(const EpubBook &book,const QString &entry){
+    for(const auto &r:book.resources)if(r.archivePath==entry)return r;
+    fail("Resource not found in manifest");throw std::runtime_error("Resource missing");
+}
+bool nav(const EpubResource &r){return r.properties.split(QRegularExpression("\\s+"),Qt::SkipEmptyParts).contains("nav");}
+QString uniquePath(const QString &snapshot,const QString &requested){
+    QSet<QString> used;for(const auto &p:EpubArchive::entryPaths(snapshot))used.insert(p.toCaseFolded());
+    QFileInfo file(requested);QString path=requested;int n=2;
+    while(used.contains(path.toCaseFolded()))path=file.path()+"/"+file.completeBaseName()+"-"+QString::number(n++)+(file.suffix().isEmpty()?"":"."+file.suffix());return QDir::cleanPath(path);
+}
+QString uniqueId(const EpubBook &book,const QString &base){
+    QSet<QString> ids;for(const auto &r:book.resources)ids.insert(r.id);
+    QString id=base;int n=2;while(ids.contains(id))id=base+"-"+QString::number(n++);return id;
+}
+QDomElement addManifest(QDomDocument &d,const EpubBook &book,const QString &path,const QString &mime,const QString &id){
+    auto m=manifest(d);auto item=d.createElementNS(opfNs,m.prefix().isEmpty()?"item":m.prefix()+":item");
+    item.setAttribute("id",id);item.setAttribute("href",relativeUrl(book.packagePath,path));item.setAttribute("media-type",mime);m.appendChild(item);return item;
+}
+QSet<QString> ids(const QDomElement &root){
+    QSet<QString> out;for(const auto &e:elements(root)){if(!e.attribute("id").isEmpty())out.insert(e.attribute("id"));if(!e.attribute("name").isEmpty()&&e.localName()=="a")out.insert(e.attribute("name"));}return out;
+}
+void rejectBase(const QDomDocument &doc){
+    for(const auto &e:elements(doc.documentElement()))
+        if(e.hasAttribute("xml:base")||e.hasAttributeNS("http://www.w3.org/XML/1998/namespace","base")||e.localName()=="base")
+            fail("xml:base / HTML base is not supported for safe structural edits");
+}
+struct Link{QString path,fragment;bool local=false;};
+Link resolve(const QString &origin,const QString &value){
+    QUrl href(value,QUrl::StrictMode);if(!href.isValid()||!href.isRelative()||!href.authority().isEmpty()||href.hasQuery()||value.startsWith('/'))return {};
+    QUrl base("https://bookforge.invalid");base.setPath("/"+origin,QUrl::DecodedMode);
+    const auto u=base.resolved(href);if(u.host()!="bookforge.invalid"||u.scheme()!="https")return {};
+    QString path=u.path(QUrl::FullyDecoded).mid(1);if(path.isEmpty())return {};
+    return {path,u.fragment(QUrl::FullyDecoded),true};
+}
+using MapLink=std::function<Link(Link)>;
+bool rewrite(QDomDocument &doc,const QString &oldOrigin,const QString &newOrigin,const MapLink &map){
+    bool changed=false;rejectBase(doc);
+    for(auto e:elements(doc.documentElement())){
+        auto attrs=e.attributes();for(int i=0;i<attrs.count();++i){
+            auto a=attrs.item(i).toAttr();const auto key=a.localName().isEmpty()?a.name():a.localName();
+            if(key!="href"&&key!="src"&&key!="poster"&&key!="data"&&key!="longdesc")continue;
+            if(a.value().isEmpty())continue;
+            auto l=resolve(oldOrigin,a.value());if(!l.local)continue;
+            const auto target=map(l);if(!target.local)continue;
+            if(oldOrigin==newOrigin&&target.path==l.path&&target.fragment==l.fragment)continue;
+            const auto next=relativeUrl(newOrigin,target.path,target.fragment);
+            if(next!=a.value()){a.setValue(next);changed=true;}
+        }
+        if(QFileInfo(oldOrigin).path()!=QFileInfo(newOrigin).path()&&
+            (e.hasAttribute("srcset")||e.attribute("style").contains("url(",Qt::CaseInsensitive)||(e.localName()=="style"&&e.text().contains("url(",Qt::CaseInsensitive))))
+            fail("Relative URLs in inline CSS/srcset across directories need manual review before merging");
+    }return changed;
+}
+void rewriteOther(Edit &edit,const QString &snapshot,const EpubBook &book,const QSet<QString> &exclude,const MapLink &map){
+    for(const auto &r:book.resources){
+        if(exclude.contains(r.archivePath)||r.archivePath.isEmpty())continue;
+        if(r.mediaType!="application/xhtml+xml"&&r.mediaType!="application/x-dtbncx+xml"&&r.mediaType!="image/svg+xml")continue;
+        auto data=EpubArchive::read(snapshot,r.archivePath);auto doc=parse(data);
+        if(rewrite(doc,r.archivePath,r.archivePath,map))edit.changes.insert(r.archivePath,xml(doc));
+    }
+}
+void rewriteGuide(QDomDocument &package,const QString &path,const MapLink &map){
+    auto guide=child(package.documentElement(),"guide");if(guide.isNull())return;
+    for(auto e:elements(guide))if(e.hasAttribute("href")){
+        auto l=resolve(path,e.attribute("href"));if(!l.local)continue;auto t=map(l);
+        if(t.path!=l.path||t.fragment!=l.fragment)e.setAttribute("href",relativeUrl(path,t.path,t.fragment));
+    }
+}
+QDomElement locate(QDomElement b,const QVariantList &path){
+    for(const auto &v:path){int i=v.toInt();if(i<0)fail("Invalid split position");auto n=b.firstChildElement();while(i--&& !n.isNull())n=n.nextSiblingElement();if(n.isNull())fail("Split position is no longer valid");b=n;}
+    return b;
+}
+void trimAt(QDomElement selected,QDomElement b,bool right){
+    // Left excludes the selected block; right includes it. Keep surrounding
+    // section wrappers and prune siblings along the complete ancestor chain.
+    auto node=selected;
+    while(node!=b){
+        auto p=node.parentNode().toElement();if(p.isNull())fail("Invalid split ancestor");
+        if(right){for(auto n=node.previousSibling();!n.isNull();){auto prev=n.previousSibling();p.removeChild(n);n=prev;}}
+        else{for(auto n=node.nextSibling();!n.isNull();){auto next=n.nextSibling();p.removeChild(n);n=next;}if(node==selected)p.removeChild(node);}
+        node=p;
+    }
+}
+bool content(const QDomElement &b){
+    if(!b.text().trimmed().isEmpty())return true;
+    for(const auto &e:elements(b))if(e.localName()=="img"||e.localName()=="svg"||e.localName()=="table"||e.localName()=="hr")return true;return false;
+}
+void guardChapter(const EpubResource &r){
+    if(!r.editable()||!r.inSpine||nav(r))fail("Select an ordinary XHTML chapter in the reading order, not the navigation document");
+}
+}
+QString relativeUrl(const QString &from,const QString &to,const QString &fragment){
+    if(from==to&&!fragment.isEmpty()){QUrl url;url.setFragment(fragment,QUrl::DecodedMode);return url.toString(QUrl::FullyEncoded);}
+    QString relative=QDir(QFileInfo(from).path()).relativeFilePath(to);
+    // QDir relativeFilePath expects absolute paths for reliable cross-directory calculation.
+    relative=QDir("/"+QFileInfo(from).path()).relativeFilePath("/"+to);
+    QUrl u;u.setPath(relative,QUrl::DecodedMode);if(!fragment.isEmpty())u.setFragment(fragment,QUrl::DecodedMode);return u.toString(QUrl::FullyEncoded);
+}
+Edit split(const QString &snapshot,const QString &entry,const QVariantList &path,const QString &tag){
+    auto book=EpubArchive::inspect(snapshot);const auto &r=resource(book,entry);guardChapter(r);
+    if(path.isEmpty())fail("Select the paragraph that should begin the new chapter");
+    auto original=parse(EpubArchive::read(snapshot,entry));rejectBase(original);
+    auto left=original.cloneNode(true).toDocument(),right=original.cloneNode(true).toDocument();
+    auto lb=body(left),rb=body(right),ln=locate(lb,path),rn=locate(rb,path);
+    if(ln.localName()!=tag||rn.localName()!=tag)fail("Split position changed; select the paragraph again");
+    trimAt(ln,lb,false);trimAt(rn,rb,true);
+    if(!content(lb)||!content(rb))fail("Split would create an empty chapter; choose another paragraph");
+    auto leftIds=ids(lb);for(auto e:elements(rb)){if(leftIds.contains(e.attribute("id")))e.removeAttribute("id");if(e.localName()=="a"&&leftIds.contains(e.attribute("name")))e.removeAttribute("name");}
+    auto moved=ids(rb);QFileInfo info(entry);auto next=uniquePath(snapshot,info.path()+"/"+info.completeBaseName()+"-part.xhtml");
+    auto newId=uniqueId(book,r.id+"-part");
+    auto package=parse(EpubArchive::read(snapshot,book.packagePath));auto oldItem=byId(manifest(package),"id",r.id);
+    if(oldItem.isNull()||oldItem.hasAttribute("media-overlay")||oldItem.hasAttribute("fallback"))fail("Chapters with media overlays/fallbacks require manual restructuring");
+    auto item=addManifest(package,book,next,r.mediaType,newId);
+    if(oldItem.hasAttribute("properties"))item.setAttribute("properties",oldItem.attribute("properties"));
+    auto sp=spine(package);auto ref=byId(sp,"idref",r.id);if(ref.isNull())fail("Spine chapter missing");
+    auto nextRef=ref.cloneNode(true).toElement();nextRef.setAttribute("idref",newId);nextRef.removeAttribute("id");sp.insertAfter(nextRef,ref);
+    MapLink map=[&](Link l){if(l.path==entry&&!l.fragment.isEmpty()&&moved.contains(l.fragment))l.path=next;return l;};
+    rewrite(left,entry,entry,map);rewrite(right,entry,next,map);rewriteGuide(package,book.packagePath,map);
+    Edit edit;edit.target=next;edit.resource=next;edit.changes.insert(entry,xml(left));edit.additions.insert(next,xml(right));
+    rewriteOther(edit,snapshot,book,{entry},map);edit.changes.insert(book.packagePath,xml(package));
+    EpubArchive::validateXhtml(edit.changes.value(entry));EpubArchive::validateXhtml(edit.additions.value(next));return edit;
+}
+Edit merge(const QString &snapshot,const QString &first,const QString &second){
+    auto book=EpubArchive::inspect(snapshot);const auto &a=resource(book,first),&b=resource(book,second);guardChapter(a);guardChapter(b);
+    int index=book.readingOrder.indexOf(a.id);if(index<0||index+1>=book.readingOrder.size()||book.readingOrder[index+1]!=b.id)fail("Only adjacent chapters can be merged in reading order");
+    auto l=parse(EpubArchive::read(snapshot,first)),r=parse(EpubArchive::read(snapshot,second));rejectBase(l);rejectBase(r);
+    auto lb=body(l),rb=body(r);auto leftIds=ids(lb),rightIds=ids(rb);
+    for(const auto &id:rightIds)if(leftIds.contains(id))fail("Duplicate anchor IDs; rename duplicate anchors before merging");
+    auto package=parse(EpubArchive::read(snapshot,book.packagePath));auto m=manifest(package),sp=spine(package);
+    auto oldA=byId(m,"id",a.id),oldB=byId(m,"id",b.id);
+    if(oldA.isNull()||oldB.isNull()||oldA.hasAttribute("media-overlay")||oldB.hasAttribute("media-overlay")||oldB.hasAttribute("fallback")||oldA.hasAttribute("fallback"))fail("Media-overlay/fallback chapters require manual merging");
+    for(auto e:elements(package.documentElement()))if(e!=oldB&&e.attribute("fallback")==b.id)fail("Chapter is referenced as fallback");
+    auto secondRef=byId(sp,"idref",b.id);if(secondRef.isNull())fail("Second spine chapter missing");
+    const auto itemId=oldB.attribute("id"),refId=secondRef.attribute("id");
+    for(auto e:elements(package.documentElement()))if(e.attribute("refines")=="#"+itemId||(!refId.isEmpty()&&e.attribute("refines")=="#"+refId))fail("Chapter has OPF refinements; merge manually");
+    QString anchor="bf-merged-"+b.id;int n=2;while(leftIds.contains(anchor)||rightIds.contains(anchor))anchor="bf-merged-"+b.id+"-"+QString::number(n++);
+    MapLink map=[&](Link x){if(x.path==second){x.path=first;if(x.fragment.isEmpty())x.fragment=anchor;}return x;};
+    rewrite(l,first,first,map);rewrite(r,second,first,map);
+    auto lh=child(l.documentElement(),"head"),rh=child(r.documentElement(),"head");
+    // Preserve the second chapter's styles; deduplicate exact linked sheets.
+    for(auto e=rh.firstChildElement();!e.isNull();e=e.nextSiblingElement()){
+        if(e.localName()!="style"&&!(e.localName()=="link"&&e.attribute("rel").contains("stylesheet",Qt::CaseInsensitive)))continue;
+        bool duplicate=false;for(auto x=lh.firstChildElement();!x.isNull();x=x.nextSiblingElement()){
+            if(e.localName()==x.localName()&&((e.localName()=="style"&&e.text()==x.text())||(e.localName()=="link"&&e.attribute("href")==x.attribute("href")))){duplicate=true;break;}
+        }
+        if(!duplicate)lh.appendChild(l.importNode(e,true));
+    }
+    auto marker=l.createElementNS(xhtmlNs,"span");marker.setAttribute("id",anchor);lb.appendChild(marker);
+    auto section=l.createElementNS(xhtmlNs,"div");
+    for(int i=0;i<rb.attributes().count();++i){auto at=rb.attributes().item(i).toAttr();if(!at.name().startsWith("xmlns"))section.setAttributeNS(at.namespaceURI(),at.name(),at.value());}
+    for(auto n=rb.firstChild();!n.isNull();n=n.nextSibling())section.appendChild(l.importNode(n,true));lb.appendChild(section);
+    m.removeChild(oldB);sp.removeChild(secondRef);rewriteGuide(package,book.packagePath,map);
+    auto props=oldA.attribute("properties").split(' ',Qt::SkipEmptyParts);
+    for(const auto &p:oldB.attribute("properties").split(' ',Qt::SkipEmptyParts))if(!props.contains(p))props.append(p);
+    if(!props.isEmpty())oldA.setAttribute("properties",props.join(' '));
+    Edit edit;edit.target=first;edit.removals={second};edit.changes.insert(first,xml(l));
+    rewriteOther(edit,snapshot,book,{first,second},map);edit.changes.insert(book.packagePath,xml(package));
+    EpubArchive::validateXhtml(edit.changes.value(first));return edit;
+}
+Edit addImage(const QString &snapshot,const QString &entry,const QString &name,const QByteArray &bytes,const QString &mime){
+    if(bytes.isEmpty()||bytes.size()>64*1024*1024||!(mime=="image/png"||mime=="image/jpeg"||mime=="image/gif"))fail("Unsupported or oversized image");
+    auto book=EpubArchive::inspect(snapshot);resource(book,entry);
+    auto package=parse(EpubArchive::read(snapshot,book.packagePath));QString stem=QFileInfo(name).completeBaseName();
+    stem.replace(QRegularExpression("[^a-zA-Z0-9_-]+"),"-");if(stem.isEmpty())stem="image";
+    QString ext=mime=="image/png"?".png":mime=="image/jpeg"?".jpg":".gif";
+    auto path=uniquePath(snapshot,QFileInfo(book.packagePath).path()+"/Images/"+stem+ext);
+    addManifest(package,book,path,mime,uniqueId(book,"bf-image"));
+    Edit edit;edit.target=entry;edit.resource=path;edit.additions.insert(path,bytes);edit.changes.insert(book.packagePath,xml(package));return edit;
+}
+Edit globalStyles(const QString &snapshot,const QString &entry){
+    auto book=EpubArchive::inspect(snapshot);auto package=parse(EpubArchive::read(snapshot,book.packagePath));
+    QString path=QDir::cleanPath(QFileInfo(book.packagePath).path()+"/Styles/bookforge-global.css");
+    for(const auto &r:book.resources)if(r.archivePath==path&&r.mediaType=="text/css"){Edit edit;edit.target=entry;edit.resource=path;return edit;}
+    path=uniquePath(snapshot,path);addManifest(package,book,path,"text/css",uniqueId(book,"bf-global-styles"));
+    Edit edit;edit.target=entry;edit.resource=path;edit.changes.insert(book.packagePath,xml(package));
+    QByteArray css="/* BookForge: common element styles */\nbody {\n}\np {\n}\nh1 {\n}\nh2 {\n}\nh3 {\n}\nh4 {\n}\nh5 {\n}\nh6 {\n}\nblockquote {\n}\nli {\n}\nimg {\n}\nfigcaption {\n}\n";
+    edit.additions.insert(path,css);
+    for(const auto &r:book.resources)if(r.editable()&&!nav(r)){
+        auto doc=parse(EpubArchive::read(snapshot,r.archivePath));rejectBase(doc);auto head=child(doc.documentElement(),"head");if(head.isNull())fail("XHTML head missing");
+        auto link=doc.createElementNS(xhtmlNs,"link");link.setAttribute("rel","stylesheet");link.setAttribute("type","text/css");link.setAttribute("href",relativeUrl(r.archivePath,path));head.appendChild(link);
+        edit.changes.insert(r.archivePath,xml(doc));
+    }return edit;
+}
+QList<QPair<int,QString>> headings(const QByteArray &xhtml){
+    auto d=parse(xhtml);QList<QPair<int,QString>> out;for(auto e:elements(body(d))){
+        auto n=e.localName();if(n.size()==2&&n[0]=='h'&&n[1]>='1'&&n[1]<='6'&&(!e.text().trimmed().isEmpty()||!e.elementsByTagNameNS(xhtmlNs,"img").isEmpty()))out.append({n[1].digitValue(),e.text().simplified()});
+    }return out;
+}
+}

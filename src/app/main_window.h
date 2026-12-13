@@ -13,8 +13,11 @@
 
 #include "../epub/epub_archive.h"
 #include "../epub/book_tools.h"
+#include "../epub/book_structure.h"
 
 class QAction;
+class QDialog;
+class QTabBar;
 class QMenu;
 class QLineEdit;
 class QCheckBox;
@@ -52,6 +55,21 @@ protected:
 
 private:
     void buildActions();
+    void rebuildBookTree(const QString &target={});
+    void ensureTab(const QString &entry);
+    void closeTab(int index);
+    void updateResourceTabs();
+    void splitChapter();
+    void mergeChapter(bool previous);
+    void insertPicture();
+    void globalStyleEditor();
+    void editBorder();
+    void buildImageBar();
+    void showElementMenu(const QPoint &position);
+    void updateImageBar(const QVariantMap &image);
+    void performStructure(std::function<BookStructure::Edit(const QString &)> operation,
+                          std::function<void(const BookStructure::Edit &)> after={});
+    void applyPendingChapterActions();
     void setBusy(bool value);
     void refreshUi();
     void openBook(const QString &path);
@@ -108,7 +126,9 @@ private:
     QAction *replaceAction_ = nullptr;
     QDockWidget *stylesDock_ = nullptr;
     StylePanel *stylesPanel_ = nullptr;
-    QDockWidget *searchDock_ = nullptr;
+    QDialog *searchDialog_ = nullptr;
+    QTabBar *searchTabs_ = nullptr;
+    QCheckBox *searchWrap_ = nullptr,*searchExtended_ = nullptr;
     QLineEdit *searchPattern_ = nullptr, *searchReplacement_ = nullptr;
     QComboBox *searchMode_ = nullptr, *searchScope_ = nullptr;
     QCheckBox *searchRegex_ = nullptr, *searchCase_ = nullptr, *searchWords_ = nullptr;
@@ -123,6 +143,17 @@ private:
     QNetworkReply *updateReply_ = nullptr;
     bool updateManual_ = false;
     QTreeWidget *tree_ = nullptr;
+    QTabBar *fileTabs_ = nullptr;
+    QToolBar *imageBar_ = nullptr;
+    QLabel *imageSource_ = nullptr;
+    QLineEdit *imageAlt_ = nullptr,*imageTitle_ = nullptr,*imageWidth_ = nullptr,*imageHeight_ = nullptr,*imageCaption_ = nullptr;
+    QVariantMap imageState_, pendingImage_;
+    QVariant pendingBookmark_;
+    QComboBox *outlineScope_ = nullptr,*family_ = nullptr,*fontSize_ = nullptr;
+    int pendingHeading_ = -1;
+    QHash<QString,QList<QPair<int,QString>>> outlineCache_;
+    QHash<QString,QByteArray> outlineCacheDraft_;
+    QAction *globalStylesAction_ = nullptr;
     QTreeWidgetItem *currentItem_ = nullptr;
     QLabel *placeholder_ = nullptr;
     QLabel *properties_ = nullptr;

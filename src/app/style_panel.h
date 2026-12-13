@@ -12,6 +12,7 @@ class StylePanel final : public QWidget {
 public:
     using Apply=std::function<void(const QString &,const QString &,const QString &)>;
     explicit StylePanel(Apply apply,QWidget *parent=nullptr);
+    void selectFile(const QString &path);
     void setFiles(const QMap<QString,QString>& files);
     bool pending() const {return dirty_;}
     bool confirmDiscard();

@@ -12,14 +12,19 @@
 #include <QMessageBox>
 #include <QSignalBlocker>
 #include <QFont>
+#include <QFontDatabase>
+#include <QFileInfo>
 #include <QPalette>
 #include <QRegularExpression>
 #include <QAbstractItemView>
 #include <exception>
 
 namespace {
+const QMap<QString,QString> labels{{"font-family","Семейство шрифтов"},{"font-size","Размер шрифта"},{"font-weight","Насыщенность"},{"font-style","Начертание"},{"text-align","Выравнивание"},{"text-decoration","Оформление текста"},{"line-height","Межстрочный интервал"},{"text-indent","Отступ первой строки"},{"color","Цвет текста"},{"background-color","Цвет фона"},{"margin","Внешний отступ"},{"margin-top","Отступ сверху"},{"margin-bottom","Отступ снизу"},{"margin-left","Отступ слева"},{"margin-right","Отступ справа"},{"padding","Внутренний отступ"},{"border","Рамка"},{"border-color","Цвет рамки"},{"border-width","Толщина рамки"},{"border-style","Тип рамки"},{"border-radius","Скругление рамки"},{"width","Ширина"},{"height","Высота"},{"display","Отображение"},{"vertical-align","Вертикальное выравнивание"},{"letter-spacing","Межбуквенный интервал"},{"word-spacing","Интервал между словами"},{"page-break-before","Разрыв страницы до"},{"break-after","Разрыв после"},{"list-style-type","Маркер списка"}};
+QString propKey(const QString &s){for(auto it=labels.cbegin();it!=labels.cend();++it)if(s==it.value()+" ("+it.key()+")")return it.key();return s;}
+QString displayProperty(const QString &s){return labels.contains(s)?labels.value(s)+" ("+s+")":s;}
 QStringList values(const QString &name){
-    if(name=="font-family")return {"serif","sans-serif","Google Sans","Georgia","Arial","Times New Roman","monospace"};
+    if(name=="font-family"){QStringList fonts={"serif","sans-serif","Google Sans","monospace"};fonts.append(QFontDatabase::families());fonts.removeDuplicates();return fonts;}
     if(name=="font-size")return {"0.8em","1em","1.2em","1.5em","2em","12pt","16px"};
     if(name=="font-weight")return {"normal","bold","400","500","600","700"};
     if(name=="font-style")return {"normal","italic","oblique"};
@@ -45,10 +50,10 @@ StylePanel::StylePanel(Apply apply,QWidget *parent):QWidget(parent),apply_(std::
     table_=new QTableWidget(0,2,this);table_->setObjectName("cssProperties");table_->setHorizontalHeaderLabels({tr("Свойство"),tr("Значение")});
     table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);table_->verticalHeader()->hide();table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setAlternatingRowColors(true);
     layout->addWidget(table_,1);
-    property_=new QComboBox(this);property_->setEditable(true);property_->addItems({"font-family","font-size","font-weight","font-style","text-align","text-decoration","line-height","text-indent","color","background-color","margin","margin-top","margin-bottom","margin-left","margin-right","padding","border","border-radius","width","height","display","vertical-align","letter-spacing","word-spacing","page-break-before","break-after"});
+    property_=new QComboBox(this);property_->setEditable(true);for(const auto &key:QStringList{"font-family","font-size","font-weight","font-style","text-align","text-decoration","line-height","text-indent","color","background-color","margin","margin-top","margin-bottom","margin-left","margin-right","padding","border","border-color","border-width","border-style","border-radius","width","height","display","vertical-align","letter-spacing","word-spacing","page-break-before","break-after","list-style-type"})property_->addItem(displayProperty(key));
     value_=new QComboBox(this);value_->setEditable(true);value_->setMinimumContentsLength(12);
     auto *picker=new QFormLayout;picker->addRow(tr("Свойство"),property_);picker->addRow(tr("Значение"),value_);layout->addLayout(picker);
-    auto fillValues=[this](const QString &p){value_->clear();value_->addItems(values(p));};
+    auto fillValues=[this](const QString &p){value_->clear();value_->addItems(values(propKey(p)));};
     connect(property_,&QComboBox::currentTextChanged,this,fillValues);fillValues(property_->currentText());
     auto *propButtons=new QHBoxLayout;auto *set=new QPushButton(tr("Добавить / изменить"),this);auto *color=new QPushButton(tr("Цвет…"),this);auto *remove=new QPushButton(tr("Удалить"),this);
     propButtons->addWidget(set);propButtons->addWidget(color);propButtons->addWidget(remove);layout->addLayout(propButtons);
@@ -61,7 +66,7 @@ StylePanel::StylePanel(Apply apply,QWidget *parent):QWidget(parent),apply_(std::
     connect(table_,&QTableWidget::cellChanged,this,[this]{edited();});
     connect(table_,&QTableWidget::cellClicked,this,[this](int row,int){if(table_->item(row,0)&&table_->item(row,1)){property_->setCurrentText(table_->item(row,0)->text());value_->setCurrentText(table_->item(row,1)->text());}});
     connect(set,&QPushButton::clicked,this,[this]{if(selector_->isEnabled())addProperty(property_->currentText(),value_->currentText());});
-    connect(color,&QPushButton::clicked,this,[this]{if(!selector_->isEnabled())return;auto c=QColorDialog::getColor(QColor(value_->currentText()),this,tr("Цвет CSS"));if(c.isValid()){if(!property_->currentText().contains("color"))property_->setCurrentText("color");value_->setCurrentText(c.name());addProperty(property_->currentText(),c.name());}});
+    connect(color,&QPushButton::clicked,this,[this]{if(!selector_->isEnabled())return;auto c=QColorDialog::getColor(QColor(value_->currentText()),this,tr("Цвет CSS"));if(c.isValid()){if(!propKey(property_->currentText()).contains("color"))property_->setCurrentText(displayProperty("color"));value_->setCurrentText(c.name());addProperty(property_->currentText(),c.name());}});
     connect(remove,&QPushButton::clicked,this,[this]{if(table_->isEnabled()&&table_->currentRow()>=0){table_->removeRow(table_->currentRow());edited();}});
     connect(addRule,&QPushButton::clicked,this,[this]{if(path_.isEmpty()||!confirmDiscard())return;newRule_=true;ruleIndex_=-1;{QSignalBlocker b(rulesBox_);rulesBox_->setCurrentIndex(-1);}selector_->setEnabled(true);table_->setEnabled(true);selector_->clear();setProperties({});hint_->setText(tr("Новое правило. Укажите селектор и свойства."));deleteButton_->setEnabled(false);edited();selector_->setFocus();});
     connect(deleteButton_,&QPushButton::clicked,this,[this]{if(QMessageBox::question(this,tr("Удаление CSS"),tr("Удалить выбранное правило?"))==QMessageBox::Yes)applyRule(true);});
@@ -79,6 +84,7 @@ void StylePanel::setFiles(const QMap<QString,QString>& files){
     filesBox_->setCurrentIndex(i);loadFile(i);
     const int r=rulesBox_->findText(oldSelector);if(r>=0){rulesBox_->setCurrentIndex(r);loadRule(r);}
 }
+void StylePanel::selectFile(const QString &path){const int i=filesBox_->findText(path);if(i>=0){filesBox_->setCurrentIndex(i);loadFile(i);}}
 void StylePanel::loadFile(int index){
     fileIndex_=index;path_=index>=0?filesBox_->itemText(index):QString();css_=files_.value(path_);rules_.clear();
     QSignalBlocker blocker(rulesBox_);rulesBox_->clear();
@@ -96,12 +102,13 @@ void StylePanel::loadRule(int index){
 }
 void StylePanel::setProperties(const QList<BookTools::CssProperty>& props){
     QSignalBlocker b(table_);table_->setRowCount(0);
-    for(const auto &p:props){int i=table_->rowCount();table_->insertRow(i);table_->setItem(i,0,new QTableWidgetItem(p.name));table_->setItem(i,1,new QTableWidgetItem(p.value));}
+    for(const auto &p:props){int i=table_->rowCount();table_->insertRow(i);table_->setItem(i,0,new QTableWidgetItem(displayProperty(p.name)));table_->setItem(i,1,new QTableWidgetItem(p.value));}
 }
 QList<BookTools::CssProperty> StylePanel::properties()const{
-    QList<BookTools::CssProperty> out;for(int i=0;i<table_->rowCount();++i)if(table_->item(i,0)&&table_->item(i,1))out.append({table_->item(i,0)->text(),table_->item(i,1)->text()});return out;
+    QList<BookTools::CssProperty> out;for(int i=0;i<table_->rowCount();++i)if(table_->item(i,0)&&table_->item(i,1))out.append({propKey(table_->item(i,0)->text()),table_->item(i,1)->text()});return out;
 }
-void StylePanel::addProperty(const QString &name,const QString &value){
+void StylePanel::addProperty(const QString &display,const QString &value){
+    const auto name=propKey(display);
     if(name.trimmed().isEmpty()||value.trimmed().isEmpty())return;
     auto props=properties();int at=-1;for(int i=0;i<props.size();++i)if(props[i].name.compare(name,Qt::CaseInsensitive)==0)at=i;
     if(at<0)props.append({name,value});else props[at].value=value;
@@ -111,10 +118,10 @@ void StylePanel::edited(){if(updating_)return;dirty_=true;applyButton_->setEnabl
 void StylePanel::applyRule(bool remove){
     if(path_.isEmpty())return;
     try{
-        QString next;
+        QString next;auto props=properties();if(QFileInfo(path_).fileName().startsWith("bookforge-global"))for(auto &p:props)if(!p.value.contains("!important",Qt::CaseInsensitive))p.value+=" !important";
         if(remove){if(ruleIndex_<0)return;next=css_;const auto r=rules_.at(ruleIndex_);next.remove(r.start,r.close-r.start+1);BookTools::cssRules(next);}
-        else if(newRule_)next=BookTools::newCssRule(css_,selector_->text(),properties());
-        else if(ruleIndex_>=0)next=BookTools::rewriteCssRule(css_,rules_.at(ruleIndex_),selector_->text(),properties());
+        else if(newRule_)next=BookTools::newCssRule(css_,selector_->text(),props);
+        else if(ruleIndex_>=0)next=BookTools::rewriteCssRule(css_,rules_.at(ruleIndex_),selector_->text(),props);
         else return;
         apply_(path_,css_,next);
     }catch(const std::exception &e){QMessageBox::warning(this,tr("CSS"),QString::fromUtf8(e.what()));}
@@ -122,7 +129,7 @@ void StylePanel::applyRule(bool remove){
 void StylePanel::preview(){
     auto pal=palette();QFont f=font();Qt::Alignment align=Qt::AlignLeft|Qt::AlignVCenter;
     for(const auto &p:properties()){
-        const auto key=p.name.trimmed().toLower(),v=p.value.trimmed();
+        const auto key=p.name.trimmed().toLower();auto v=p.value.trimmed();v.remove(QRegularExpression(R"(\s*!important\s*$)",QRegularExpression::CaseInsensitiveOption));
         if(key=="color"&&QColor(v).isValid())pal.setColor(QPalette::WindowText,QColor(v));
         else if(key=="background-color"&&QColor(v).isValid())pal.setColor(QPalette::Window,QColor(v));
         else if(key=="font-family"){QString family=v.section(',',0,0).trimmed();family.remove('"');family.remove('\'');f.setFamily(family);}

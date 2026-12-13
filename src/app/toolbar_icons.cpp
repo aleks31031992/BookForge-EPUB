@@ -64,6 +64,7 @@ void draw(QPainter &p,const QString &id,QColor ink) {
         else if(id=="table:mergeDown")arrow(12,7,0,10);
         else{line(12,5,12,19);arrow(11,12,-5,0);arrow(13,12,5,0);}
     } else if(id=="table:header"){grid();p.fillRect(QRectF(4,6,16,5),ink);}
+    else if(id=="table:makeHeader"||id=="table:makeData"){rect(2,5,20,14);text(id=="table:makeHeader"?"TH":"TD",10,true);}
     else if(id=="table:cellColor"){grid();p.fillRect(QRectF(4,13,7,5),QColor("#4ca3d8"));}
     else if(id=="table:delete"){grid();line(5,4,19,20);line(19,4,5,20);}
     else if(id=="source"){path({{8,7},{3,12},{8,17}});path({{16,7},{21,12},{16,17}});line(14,5,10,19);}
@@ -72,6 +73,10 @@ void draw(QPainter &p,const QString &id,QColor ink) {
     else if(id=="save"||id=="saveAs"){rect(4,3,16,18);rect(8,3,8,7);rect(8,14,8,7);if(id=="saveAs")plus(20,4);}
     else if(id=="metadata"){rect(5,3,14,18);line(8,7,16,7);line(8,11,16,11);line(8,15,13,15);p.drawEllipse(QPointF(17,17),3,3);}
     else if(id=="styles"){line(5,4,5,20);line(12,4,12,20);line(19,4,19,20);p.setBrush(ink);p.drawEllipse(QPointF(5,9),2.2,2.2);p.drawEllipse(QPointF(12,15),2.2,2.2);p.drawEllipse(QPointF(19,7),2.2,2.2);}
+    else if(id=="paragraphBorder"){p.drawRoundedRect(QRectF(3,4,18,16),3,3);line(7,9,17,9);line(7,13,15,13);}
+    else if(id=="image"){rect(3,4,18,16);p.drawEllipse(QPointF(8,9),2,2);path({{4,18},{11,11},{15,15},{18,12},{20,17}});}
+    else if(id=="splitChapter"){rect(3,3,18,18);line(5,12,19,12);arrow(12,9,0,-5);arrow(12,15,0,5);}
+    else if(id=="globalStyles"){rect(3,4,18,16);text("Aa",11,true);}
     else if(id=="find"){p.drawEllipse(QPointF(10,10),6,6);line(14,14,20,20);}
     else if(id=="back"){arrow(20,12,-15,0);}
     else if(id=="outline"){rect(4,3,16,18);line(8,7,16,7);line(8,12,16,12);line(8,17,16,17);}

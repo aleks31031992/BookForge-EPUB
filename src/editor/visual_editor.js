@@ -155,7 +155,7 @@
             index = next;
             ++revision;
             clearCellSelection();
-            selectedRule = null;
+            selectedRule = null; selectedImage=null;
             applyHistory(history[index]);
         }
     }
@@ -187,11 +187,17 @@
     });
     // Links are resolved here, but native code decides whether an EPUB target is safe
     // and loads it only after capturing current edits. No external navigation.
-    let pendingLink = "", selectedRule = null, suppressLinkClick = false;
+    let pendingLink = "", selectedRule = null, selectedImage = null, suppressLinkClick = false;
     document.addEventListener("click", e => {
-        const element = e.target.closest && e.target.closest("a[href], area[href], hr, button, input, select, textarea");
+        const element = e.target.closest && e.target.closest("img, a[href], area[href], hr, button, input, select, textarea");
+        if (!element || element.localName !== "img") selectedImage=null;
         if (!element) return;
         e.preventDefault();
+        if(element.localName==="img") {
+            clearCellSelection();selectedRule=null;selectedImage=element;
+            const r=document.createRange();r.selectNode(element);
+            const sel=window.getSelection();sel.removeAllRanges();sel.addRange(r);savedRange=r.cloneRange();return;
+        }
         if (element.localName === "hr") {
             clearCellSelection();
             selectedRule = element;
@@ -208,7 +214,7 @@
         suppressLinkClick = false;
     }, true);
     function jumpTo(fragment) {
-        clearCellSelection(); selectedRule=null;
+        clearCellSelection(); selectedRule=null; selectedImage=null;
         if (!fragment) { window.scrollTo(0, 0); return true; }
         const el = document.getElementById(fragment) ||
             Array.from(document.getElementsByTagNameNS(XHTML, "a")).find(a => a.getAttribute("name") === fragment);
@@ -412,11 +418,25 @@
         }
         if(!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length===1) clearCellSelection();
     }, true);
+    function convertCell(cell,tag) {
+        if(cell.localName===tag)return cell;
+        const next=$(tag);for(const a of Array.from(cell.attributes))next.setAttributeNS(a.namespaceURI,a.name,a.value);
+        if(tag==="td")next.removeAttribute("scope");
+        else if(!next.hasAttribute("scope")&&cell.parentElement.rowIndex===0)next.setAttribute("scope","col");
+        next.append(...Array.from(cell.childNodes));cell.replaceWith(next);return next;
+    }
     function selectedCellsCommand(name,value) {
         const selected=cellSelection;
         const cellStyles={"table:cellColor":"backgroundColor","table:cellAlign":"verticalAlign",
             "table:cellPadding":"padding","table:cellBorder":"borderWidth"};
-        if(cellStyles[name]) {
+        if(["table:header","table:makeHeader","table:makeData"].includes(name)){
+            const tag=name==="table:makeData"?"td":name==="table:makeHeader"||Array.from(selected.cells).some(c=>c.localName==="td")?"th":"td";
+            const {table,top,bottom,left,right}=selected;
+            for(const cell of selected.cells)convertCell(cell,tag);
+            const model=gridFor(table);selectCells(model.grid[top][left],model.grid[bottom][right]);return true;
+        }
+        if(name==="fontSizeCss"){for(const c of selected.cells)c.style.fontSize=String(value);}
+        else if(cellStyles[name]) {
             for(const c of selected.cells) {
                 c.style[cellStyles[name]]=(name==="table:cellPadding"||name==="table:cellBorder")?value+"px":value;
                 if(name==="table:cellBorder") c.style.borderStyle=value?"solid":"none";
@@ -462,11 +482,38 @@
             if (cell.hasAttribute(attr)) copy.setAttribute(attr, cell.getAttribute(attr));
         return copy;
     }
+    function joinTables(table,previous){
+        function emptyGap(e){return e.localName==="p"&&!e.textContent.trim()&&!e.querySelector("img,svg,table,hr,a,[id]")&&!e.id;}
+        const gaps=[];let other=previous?table.previousElementSibling:table.nextElementSibling;
+        while(other&&emptyGap(other)){gaps.push(other);other=previous?other.previousElementSibling:other.nextElementSibling;}
+        if(!other||other.localName!=="table"||other.parentElement!==table.parentElement)throw new Error("Рядом нет таблицы на том же уровне. Текст между таблицами не удаляется.");
+        const first=previous?other:table,second=previous?table:other;
+        const a=gridFor(first),b=gridFor(second);
+        if(a.width!==b.width)throw new Error("Перед объединением сделайте одинаковое число логических столбцов в обеих таблицах.");
+        if(second.caption&&(second.caption.textContent.trim()||second.caption.children.length))throw new Error("У второй таблицы есть подпись. Перенесите её в текст перед объединением.");
+        const firstCell=second.rows[0].cells[0];
+        if(second.id){const anchor=$("span");anchor.id=second.id;firstCell.insertBefore(anchor,firstCell.firstChild);}
+        function asBody(section){
+            if(section.localName==="tbody")return section;
+            const bodyGroup=$("tbody");for(const at of Array.from(section.attributes))bodyGroup.setAttributeNS(at.namespaceURI,at.name,at.value);
+            while(section.firstChild)bodyGroup.appendChild(section.firstChild);section.replaceWith(bodyGroup);return bodyGroup;
+        }
+        // Preserve all cells, spans, nested markup and anchors. The first table
+        // defines the column geometry. A repeated header stays TH in a body group.
+        if(first.tFoot)asBody(first.tFoot);
+        let directGroup=null;
+        for(const node of Array.from(second.children)){
+            if(["thead","tbody","tfoot"].includes(node.localName)){first.appendChild(asBody(node));directGroup=null;}
+            else if(node.localName==="tr"){if(!directGroup){directGroup=$("tbody");first.appendChild(directGroup);}directGroup.appendChild(node);}
+        }
+        for(const gap of gaps)gap.remove();second.remove();clearCellSelection();placeCaret(firstCell);
+    }
     function tableEdit(action, value) {
         if (action === "insert") { insertTable(value); return; }
         const cell = cellAtCaret();
         if (!cell) throw new Error("Установите курсор в ячейку таблицы.");
         const table = cell.closest("table");
+        if(action==="joinNext"||action==="joinPrevious"){joinTables(table,action==="joinPrevious");return;}
         if (action === "delete") {
             const p = $("p"); p.appendChild($("br"));
             table.replaceWith(p); placeCaret(p); return;
@@ -476,13 +523,9 @@
         if (action === "cellPadding") { cell.style.padding = value + "px"; return; }
         if (action === "cellBorder") { cell.style.borderWidth = value + "px"; cell.style.borderStyle = value ? "solid" : "none"; return; }
         if (action === "tableWidth") { table.style.width = value + "%"; return; }
-        if (action === "header") {
-            const next = $(cell.localName === "td" ? "th" : "td");
-            for (const a of Array.from(cell.attributes))
-                next.setAttributeNS(a.namespaceURI, a.name, a.value);
-            if (next.localName === "td") next.removeAttribute("scope");
-            next.append(...Array.from(cell.childNodes));
-            cell.replaceWith(next); placeCaret(next); return;
+        if (["header","makeHeader","makeData"].includes(action)) {
+            const tag=action==="makeHeader"?"th":action==="makeData"?"td":cell.localName==="td"?"th":"td";
+            placeCaret(convertCell(cell,tag));return;
         }
         if (action.startsWith("col") && Array.from(table.children).some(n => n.localName === "colgroup" || n.localName === "col"))
             throw new Error("Операции со столбцами недоступны для таблиц с явными группами столбцов.");
@@ -600,8 +643,192 @@
         }
     }
 
+    const blockTags="p,h1,h2,h3,h4,h5,h6,pre,li,blockquote";
+    function selectedBlocks() {
+        const r=cursorRange()||savedRange;if(!r)return [];
+        if(r.collapsed){
+            let e=elementAtCaret(),b=e&&e.closest(blockTags);
+            if(!b&&e&&e!==body&&e.localName==="div"&&!e.querySelector(blockTags))b=e;
+            if(!b)return [];
+            // A malformed nested heading is one paragraph, not two headings.
+            let outer=b;for(let n=b.parentElement;n&&n!==body;n=n.parentElement)if(/^(p|h[1-6])$/.test(n.localName))outer=n;
+            return [outer];
+        }
+        const candidates=Array.from(body.querySelectorAll(blockTags+",div")).filter(e=>{
+            if(e.localName==="div"&&e.querySelector(blockTags+",div,section,table"))return false;
+            if(["li","blockquote"].includes(e.localName)&&e.querySelector(blockTags))return false;
+            if(!r.intersectsNode(e))return false;
+            const q=document.createRange();q.selectNodeContents(e);
+            const start=r.cloneRange(),end=r.cloneRange(),qs=q.cloneRange(),qe=q.cloneRange();
+            start.collapse(true);end.collapse(false);qs.collapse(true);qe.collapse(false);
+            return start.compareBoundaryPoints(Range.START_TO_START,qe)<0&&end.compareBoundaryPoints(Range.START_TO_START,qs)>0;
+        });
+        const result=candidates;
+        return result.filter(e=>!result.some(other=>other!==e&&other.contains(e)&&/^(p|h[1-6])$/.test(other.localName)));
+    }
+    function unwrap(el) {
+        const parent=el.parentNode;if(!parent)return;
+        // Preserve named anchors instead of silently dropping link targets.
+        if(el.id){const anchor=$("span");anchor.id=el.id;parent.insertBefore(anchor,el);}
+        while(el.firstChild)parent.insertBefore(el.firstChild,el);
+        parent.removeChild(el);
+    }
+    function cleanTypography(el,heading) {
+        const items=[el,...el.querySelectorAll("*")];
+        for(const n of items) {
+            for(const prop of ["font","font-family","font-size","font-weight","font-style","line-height","text-transform","letter-spacing"])
+                n.style?.removeProperty(prop);
+            if(n.style&&!n.getAttribute("style"))n.removeAttribute("style");
+            if(n.localName==="font"){unwrap(n);continue;}
+            if(heading&&(n===el||n.localName==="span"))n.removeAttribute("class");
+            if(n!==el&&/^(h[1-6]|p|div)$/.test(n.localName)) {
+                if(n.previousSibling&&n.textContent&&!/^\s/.test(n.textContent))n.parentNode.insertBefore(document.createTextNode(" "),n);
+                unwrap(n);
+            }
+        }
+    }
+    function formatBlocks(tag) {
+        if(!/^(p|h[1-6]|blockquote|pre)$/.test(tag))throw new Error("Недопустимый тип абзаца.");
+        const blocks=selectedBlocks();if(!blocks.length){if(!document.execCommand("formatBlock",false,tag))throw new Error("Установите курсор в абзац.");return;}
+        const newBlocks=[];
+        for(const old of blocks) {
+            if(!body.contains(old))continue;
+            const next=$(tag);
+            if(old.localName==="li"){
+                // Keep list semantics; a heading is nested inside the list item.
+                while(old.firstChild)next.appendChild(old.firstChild);old.appendChild(next);
+            }else{
+                for(const attr of Array.from(old.attributes))next.setAttributeNS(attr.namespaceURI,attr.name,attr.value);
+                while(old.firstChild)next.appendChild(old.firstChild);
+                old.replaceWith(next);
+            }
+            if(/^h[1-6]$/.test(tag)||/^h[1-6]$/.test(old.localName))cleanTypography(next,true);
+            if(!next.firstChild)next.appendChild($("br"));
+            newBlocks.push(next);
+        }
+        if(newBlocks.length){
+            const r=document.createRange();r.setStart(newBlocks[0],0);r.setEnd(newBlocks.at(-1),newBlocks.at(-1).childNodes.length);
+            const sel=window.getSelection();sel.removeAllRanges();sel.addRange(r);savedRange=r.cloneRange();
+        }
+    }
+    function selectRange(r){const s=window.getSelection();s.removeAllRanges();s.addRange(r);savedRange=r.cloneRange();}
+    function removeListPrefix(block){
+        const walker=document.createTreeWalker(block,NodeFilter.SHOW_TEXT);const nodes=[];
+        let n,text="";while((n=walker.nextNode())){nodes.push(n);text+=n.data;if(text.length>120)break;}
+        const m=text.match(/^[\s\u00a0]*(?:(?:\(?[0-9]{1,4}[.)])|[•●○▪■◦‣◆◇►▶▸–—-])[\s\u00a0]+/u);
+        if(!m)return;
+        let left=m[0].length;for(const t of nodes){const count=Math.min(left,t.length);t.deleteData(0,count);left-=count;if(!left)break;}
+    }
+    function makeList(ordered,marker=null){
+        const name=ordered?"insertOrderedList":"insertUnorderedList";
+        const blocks=selectedBlocks(),was=document.queryCommandState(name);
+        if(!was){for(const b of blocks)if(!b.closest(ordered?"ol":"ul"))removeListPrefix(b);rememberSelection();}
+        if(!was||marker===null){
+            if(!document.execCommand(name,false,null))throw new Error("Невозможно создать список.");
+        }
+        if(marker!==null){
+            const r=cursorRange()||savedRange;const lists=new Set();
+            for(const b of selectedBlocks()){const l=b.closest("ul");if(l)lists.add(l);}
+            if(r)for(const l of body.querySelectorAll("ul"))if(r.intersectsNode(l))lists.add(l);
+            const c=elementAtCaret()?.closest("ul");if(c)lists.add(c);
+            const styles={disc:"disc",circle:"circle",square:"square",triangle:'"▸ "',diamond:'"◆ "',arrow:'"➜ "',dash:'"– "',check:'"✓ "'};
+            if(!(marker in styles))throw new Error("Неизвестный маркер.");
+            for(const l of lists)l.style.listStyleType=styles[marker];
+        }
+    }
+    function selectedTextParts(range){
+        const nodes=[];const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);let n;
+        while((n=walker.nextNode())){
+            if(!range.intersectsNode(n)||n.parentElement.closest("script,style,textarea"))continue;
+            const start=n===range.startContainer?range.startOffset:0,end=n===range.endContainer?range.endOffset:n.length;
+            if(end>start)nodes.push({n,start,end,text:n.data.slice(start,end)});
+        }return nodes;
+    }
+    function textCase(mode){
+        const r=cursorRange()||savedRange;if(!r)throw new Error("Выделите текст.");
+        if(r.collapsed){
+            const n=r.startContainer;if(n.nodeType!==Node.TEXT_NODE)throw new Error("Выделите текст.");
+            let a=r.startOffset,b=a;while(a>0&&/[\p{L}\p{N}]/u.test(n.data[a-1]))a--;
+            while(b<n.length&&/[\p{L}\p{N}]/u.test(n.data[b]))b++;
+            if(a===b)throw new Error("Выделите текст.");
+            r.setStart(n,a);r.setEnd(n,b);
+        }
+        const parts=selectedTextParts(r);let capital=true;
+        for(const p of parts){
+            let changed="";
+            for(const ch of p.text){
+                if(mode==="upper")changed+=ch.toUpperCase();
+                else if(mode==="lower")changed+=ch.toLowerCase();
+                else if(mode==="sentence"){
+                    if(/[\p{L}]/u.test(ch)){changed+=capital?ch.toUpperCase():ch.toLowerCase();capital=false;}
+                    else{changed+=ch;if(/[.!?…]/u.test(ch))capital=true;}
+                }else throw new Error("Неизвестный регистр.");
+            }
+            p.n.replaceData(p.start,p.end-p.start,changed);p.end=p.start+changed.length;
+        }
+        if(parts.length){const out=document.createRange();out.setStart(parts[0].n,parts[0].start);out.setEnd(parts.at(-1).n,parts.at(-1).end);selectRange(out);}
+    }
+    function cssFontSize(value){
+        if(!/^(?:[0-9]+(?:[.,][0-9]+)?)(?:pt|px|em|rem|%)$/.test(value))throw new Error("Введите размер: 12pt, 16px, 1.2em или 120%.");
+        value=value.replace(",",".");
+        if(!CSS.supports("font-size",value)||parseFloat(value)<=0||parseFloat(value)>500)throw new Error("Недопустимый размер шрифта.");
+        const r=cursorRange()||savedRange;
+        if(!r||r.collapsed){const b=selectedBlocks()[0];if(!b)throw new Error("Выделите текст.");b.style.fontSize=value;return;}
+        const parts=selectedTextParts(r);const spans=[];
+        for(const p of parts){
+            const local=document.createRange();local.setStart(p.n,p.start);local.setEnd(p.n,p.end);
+            const span=$("span");span.style.fontSize=value;local.surroundContents(span);spans.push(span);
+        }
+        if(spans.length){const out=document.createRange();out.setStartBefore(spans[0]);out.setEndAfter(spans.at(-1));selectRange(out);}
+    }
+    function currentImage(){
+        if(selectedImage&&body.contains(selectedImage))return selectedImage;
+        return null;
+    }
+    function imageProperties(){
+        const img=currentImage();if(!img)return {};
+        const cap=img.closest("figure")?.querySelector("figcaption")||(img.nextElementSibling?.classList.contains("bf-image-caption")?img.nextElementSibling:null);
+        return {src:img.getAttribute("src")||"",alt:img.getAttribute("alt")||"",title:img.getAttribute("title")||"",
+            width:img.getAttribute("width")||img.style.width||"",height:img.getAttribute("height")||img.style.height||"",caption:cap?.textContent||""};
+    }
+    function imageEdit(value){
+        const img=currentImage();if(!img)throw new Error("Выберите изображение.");
+        for(const k of ["width","height"]){const v=String(value[k]||"").trim();if(v&&!/^[0-9]+(?:\.[0-9]+)?(?:px|%)?$/.test(v))throw new Error("Размер изображения: число, px или %.");
+        }
+        for(const key of ["alt","title"])img.setAttribute(key,String(value[key]||""));
+        for(const key of ["width","height"]){const v=String(value[key]||"").trim();img.removeAttribute(key);img.style.removeProperty(key);if(v){if(/^\d+$/.test(v))img.setAttribute(key,v);else img.style.setProperty(key,v);}}
+        const caption=String(value.caption||"");let figure=img.closest("figure"),cap=figure?.querySelector("figcaption")||(img.nextElementSibling?.classList.contains("bf-image-caption")?img.nextElementSibling:null);
+        if(caption){
+            if(!figure){
+                const parent=img.closest("p");
+                // A figure is a block, never an invalid child of a paragraph.
+                if(parent&&parent.textContent.trim()===""&&parent.querySelectorAll("img").length===1){figure=$("figure");parent.replaceWith(figure);figure.appendChild(parent);}
+                else {if(!cap){cap=$("span");cap.className="bf-image-caption";img.after(cap);}cap.textContent=caption;return;}
+            }
+            if(!cap){cap=$("figcaption");figure.appendChild(cap);}cap.textContent=caption;
+        }else if(cap)cap.remove();
+    }
+    function insertImage(value){
+        if(!value||!value.src||/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(value.src))throw new Error("Нужен локальный ресурс EPUB.");
+        const img=$("img");img.setAttribute("src",value.src);img.setAttribute("alt",String(value.alt||""));
+        if(value.title)img.setAttribute("title",value.title);
+        img.style.maxWidth="100%";
+        const r=cursorRange()||savedRange;if(!r)throw new Error("Установите курсор.");
+        // Insert without replacing a selected paragraph.
+        r.collapse(false);r.insertNode(img);selectedImage=img;
+        const sel=document.createRange();sel.selectNode(img);selectRange(sel);
+    }
+    function splitLocation(){
+        restoreSelection();const r=cursorRange();if(!r)return {ok:false,error:"Установите курсор в главе."};
+        let n=r.startContainer.nodeType===Node.ELEMENT_NODE?r.startContainer:r.startContainer.parentElement;
+        // A split is a safe block boundary, not inside a table or list.
+        if(n.closest("table,ol,ul,figure"))n=n.closest("table,ol,ul,figure");
+        else n=n.closest("p,h1,h2,h3,h4,h5,h6,blockquote,pre")||n;
+        if(n===body)return {ok:false,error:"Выберите начало абзаца, с которого начнётся новый файл."};
+        const path=[];for(let e=n;e!==body;e=e.parentElement)path.unshift(Array.from(e.parentElement.children).indexOf(e));return {ok:true,path,tag:n.localName};
+    }
     function headings() {
-        return Array.from(body.querySelectorAll("h1,h2,h3,h4,h5,h6"));
+        return Array.from(body.querySelectorAll("h1,h2,h3,h4,h5,h6")).filter(h=>h.textContent.trim()||h.querySelector("img"));
     }
     function replaceText(find,replacement,matchCase) {
         if(!find) throw new Error("Введите искомый текст.");
@@ -658,6 +885,44 @@
         const e=a[0].parentElement;if(e)e.scrollIntoView({block:"center",behavior:"instant"});
         return true;
     }
+    let contextElement=null;
+    function prepareContext(x,y){
+        const hit=document.elementFromPoint(x,y);if(!hit||!body.contains(hit))return {};
+        const cell=hit.closest("td,th"),image=hit.closest("img"),rule=hit.closest("hr"),link=hit.closest("a[href]");
+        const range=cursorRange()||savedRange;
+        if(cell&&cellSelection&&cellSelection.cells.has(cell)){placeCaret(cellSelection.start);}
+        else{
+            clearCellSelection();
+            if(image||rule){const r=document.createRange();r.selectNode(image||rule);selectRange(r);}
+            else if(!range||range.collapsed||!range.intersectsNode(hit)){
+                const r=document.caretRangeFromPoint(x,y);
+                if(r&&body.contains(r.commonAncestorContainer))selectRange(r);else placeCaret(hit);
+            }
+        }
+        selectedImage=image||null;selectedRule=rule||null;
+        contextElement=image||rule||link||cell||hit.closest("p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,figure,div,section")||hit;
+        const e=contextElement;
+        return {tag:e.localName,table:!!cell,cells:cellSelection?.cells.size||0,image:!!image,rule:!!rule,link:!!link,list:!!hit.closest("li"),selection:!!range&&!range.collapsed,
+            id:e.getAttribute("id")||"",className:e.getAttribute("class")||"",title:e.getAttribute("title")||"",style:e.getAttribute("style")||"",href:link?.getAttribute("href")||""};
+    }
+    function contextProperties(value){
+        const e=contextElement;if(!e||e===body||!body.contains(e))throw new Error("Элемент больше не выбран.");
+        const id=String(value.id||"").trim(),existing=id&&document.getElementById(id);
+        if(existing&&existing!==e)throw new Error("Идентификатор уже используется.");
+        if(id&&/\s/.test(id))throw new Error("Идентификатор не должен содержать пробелы.");
+        for(const [key,v] of [["id",id],["class",value.className],["title",value.title],["style",value.style]]){
+            if(v)e.setAttribute(key,String(v));else e.removeAttribute(key);
+        }
+    }
+    function contextDelete(){
+        const e=contextElement;if(!e||e===body||!body.contains(e)||["table","td","th","tr","thead","tbody","tfoot","html"].includes(e.localName))throw new Error("Для структурных частей таблицы используйте её отдельные команды.");
+        const parent=e.parentElement;e.remove();selectedImage=null;selectedRule=null;contextElement=null;placeCaret(parent);
+    }
+    function contextLink(value){
+        const e=contextElement;if(!e||e.localName!=="a"||!body.contains(e))throw new Error("Ссылка не выбрана.");
+        if(!value||/^\s*(?:javascript|data):/i.test(value))throw new Error("Недопустимый адрес ссылки.");
+        e.setAttribute("href",String(value));
+    }
     const native = new Set(["bold","italic","underline","strikeThrough","subscript","superscript",
         "justifyLeft","justifyCenter","justifyRight","justifyFull","insertOrderedList","insertUnorderedList",
         "indent","outdent","removeFormat","formatBlock","fontName","fontSize","foreColor","hiliteColor",
@@ -681,7 +946,25 @@
                 if(cellSelection) { const start=cellSelection.start; clearCellSelection(); placeCaret(start); }
                 tableEdit(name.slice(6), value);
             }
+            else if(name==="formatBlock")formatBlocks(String(value));
+            else if(name==="insertOrderedList")makeList(true);
+            else if(name==="insertUnorderedList")makeList(false);
+            else if(name==="listMarker")makeList(false,String(value));
+            else if(name==="textCase")textCase(String(value));
+            else if(name==="fontSizeCss")cssFontSize(String(value));
+            else if(name==="insertImage")insertImage(value);
+            else if(name==="imageProperties")imageEdit(value);
+            else if(name==="contextProperties")contextProperties(value);
+            else if(name==="contextDelete")contextDelete();
+            else if(name==="contextLink")contextLink(value);
             else if (name === "pageColor") body.style.backgroundColor = value;
+            else if(name==="paragraphBorder"){
+                const blocks=selectedBlocks();if(!blocks.length)throw new Error("Выберите абзац.");
+                for(const block of blocks){
+                    if(value.style==="none"){block.style.removeProperty("border");block.style.removeProperty("border-radius");}
+                    else{block.style.border=value.width+"pt "+value.style+" "+value.color;block.style.borderRadius=value.radius+"pt";block.style.padding=value.padding+"pt";}
+                }
+            }
             else if (name.startsWith("paragraph")) paragraphStyle(name, value);
             else if (native.has(name)) {
                 // Semantic tags for emphasis and scientific indices; CSS for color/font styles.
@@ -723,6 +1006,10 @@
         jumpHeading: index => { clearCellSelection();selectedRule=null;const h=headings()[index]; if(!h) return false; h.scrollIntoView({block:"center"});placeCaret(h);return true; },
         replaceText,
         selectSearch,
+        splitLocation,
+        prepareContext,
+        bookmark,
+        restoreBookmark,
         takeCopy: () => { const value=pendingCopy; pendingCopy=null; return value; },
         takeLink: () => { const value=pendingLink; pendingLink=""; return value; },
         selectCells: (start,end) => selectCells(start,end),
@@ -731,6 +1018,9 @@
             revision,
             link: pendingLink,
             rule: Boolean(ruleAtCaret()),
+            image:imageProperties(),
+            fontFamily:getComputedStyle(elementAtCaret()||body).fontFamily,
+            fontSize:getComputedStyle(elementAtCaret()||body).fontSize,
             selectedCells: cellSelection ? cellSelection.cells.size : 0,
             copy: pendingCopy,
             undo: index > 0 || timer !== 0,
@@ -739,7 +1029,7 @@
             formats: Object.fromEntries(["bold","italic","underline","strikeThrough","subscript","superscript",
                 "justifyLeft","justifyCenter","justifyRight","justifyFull","insertOrderedList","insertUnorderedList"]
                 .map(n => [n, document.queryCommandState(n)])),
-            block: document.queryCommandValue("formatBlock")
+            block: elementAtCaret()?.closest("p,h1,h2,h3,h4,h5,h6,blockquote,pre")?.localName || document.queryCommandValue("formatBlock")
         })
     };
     return true;

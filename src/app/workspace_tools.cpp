@@ -38,6 +38,9 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QToolBar>
+#include <QTabBar>
+#include <QFontDatabase>
+#include <QRegularExpression>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QVersionNumber>
@@ -75,26 +78,37 @@ void MainWindow::buildWorkspaceTools(QMenu *file,QMenu *edit,QMenu *view,QToolBa
     stylesAction_=stylesDock_->toggleViewAction();stylesAction_->setText(tr("Редактор стилей CSS"));stylesAction_->setShortcut(QKeySequence("F5"));stylesAction_->setObjectName("stylesAction");
     bookMenu->addAction(stylesAction_);view->addAction(stylesAction_);top->insertAction(settingsAction_,stylesAction_);addIconAction("styles",stylesAction_);
 
-    searchDock_=new QDockWidget(tr("Поиск и замена"),this);searchDock_->setObjectName("searchDock");
-    auto *panel=new QWidget(searchDock_);auto *layout=new QVBoxLayout(panel);layout->setContentsMargins(8,6,8,6);
+    globalStylesAction_=bookMenu->addAction(tr("Общие стили всей книги…"),this,&MainWindow::globalStyleEditor);
+    top->insertAction(settingsAction_,globalStylesAction_);addIconAction("globalStyles",globalStylesAction_);
+    auto *split=bookMenu->addAction(tr("Разделить XHTML в позиции курсора…"),QKeySequence("Ctrl+Shift+D"),this,&MainWindow::splitChapter);actions_["splitChapter"]=split;addIconAction("splitChapter",split);top->insertAction(settingsAction_,split);
+    actions_["mergePrevious"]=bookMenu->addAction(tr("Объединить с предыдущим XHTML…"),this,[this]{mergeChapter(true);});
+    actions_["mergeNext"]=bookMenu->addAction(tr("Объединить со следующим XHTML…"),this,[this]{mergeChapter(false);});
+    auto *picture=bookMenu->addAction(tr("Вставить изображение…"),this,&MainWindow::insertPicture);actions_["insertPicture"]=picture;addIconAction("image",picture);formatBar_->addAction(picture);
+    searchDialog_=new QDialog(this,Qt::Tool);searchDialog_->setWindowTitle(tr("Поиск и замена"));searchDialog_->setObjectName("searchDialog");searchDialog_->resize(700,395);
+    auto *panel=searchDialog_;auto *layout=new QVBoxLayout(panel);layout->setContentsMargins(8,6,8,6);
+    searchTabs_=new QTabBar(panel);searchTabs_->addTab(tr("Найти"));searchTabs_->addTab(tr("Заменить"));searchTabs_->addTab(tr("Вся книга"));layout->addWidget(searchTabs_);
     auto *form=new QFormLayout;searchPattern_=new QLineEdit(panel);searchPattern_->setObjectName("searchPattern");searchReplacement_=new QLineEdit(panel);searchReplacement_->setObjectName("searchReplacement");form->addRow(tr("Найти"),searchPattern_);form->addRow(tr("Заменить на"),searchReplacement_);
     searchMode_=new QComboBox(panel);searchMode_->addItem(tr("Визуальный текст"),false);searchMode_->addItem(tr("Исходный код (XHTML/CSS)"),true);searchMode_->setObjectName("searchMode");
     searchScope_=new QComboBox(panel);searchScope_->addItems({tr("Текущий файл"),tr("Вся книга")});searchScope_->setObjectName("searchScope");
     form->addRow(tr("Режим"),searchMode_);form->addRow(tr("Область"),searchScope_);layout->addLayout(form);
     auto *opts=new QHBoxLayout;searchRegex_=new QCheckBox(tr("Регулярное выражение"),panel);searchRegex_->setObjectName("searchRegex");searchCase_=new QCheckBox(tr("Регистр"),panel);searchWords_=new QCheckBox(tr("Целые слова"),panel);
     opts->addWidget(searchRegex_);opts->addWidget(searchCase_);opts->addWidget(searchWords_);opts->addStretch();layout->addLayout(opts);
+    auto *more=new QHBoxLayout;searchExtended_=new QCheckBox(tr("Расширенный (\\n, \\t)"),panel);searchWrap_=new QCheckBox(tr("С начала / конца"),panel);searchWrap_->setChecked(true);more->addWidget(searchExtended_);more->addWidget(searchWrap_);more->addStretch();layout->addLayout(more);
+    connect(searchExtended_,&QCheckBox::toggled,this,[this](bool on){if(on)searchRegex_->setChecked(false);resetSearch();});
+    connect(searchRegex_,&QCheckBox::toggled,this,[this](bool on){if(on)searchExtended_->setChecked(false);});
+    connect(searchTabs_,&QTabBar::currentChanged,this,[this](int i){searchScope_->setCurrentIndex(i==2?1:0);});
     auto *btns=new QHBoxLayout;
     auto make=[&](const QString &name,const QString &id,int op){auto *b=new QPushButton(name,panel);b->setObjectName(id);btns->addWidget(b);connect(b,&QPushButton::clicked,this,[this,op]{runSearch(op);});return b;};
     make(tr("Найти все"),"findAll",0);make(tr("←"),"findPrevious",-1)->setToolTip(tr("Предыдущее совпадение"));make(tr("→"),"findNext",1)->setToolTip(tr("Следующее совпадение"));make(tr("Заменить"),"replaceOne",2);make(tr("Заменить все"),"replaceAll",3);layout->addLayout(btns);
     searchStatus_=new QLabel(tr("Поддерживаются группы $1, \\1, ${name}, \\n и \\t в замене."),panel);searchStatus_->setWordWrap(true);searchStatus_->setTextFormat(Qt::PlainText);layout->addWidget(searchStatus_);
     searchResults_=new QListWidget(panel);searchResults_->setObjectName("searchResults");searchResults_->setAlternatingRowColors(true);searchResults_->setMinimumHeight(70);layout->addWidget(searchResults_,1);
-    searchDock_->setWidget(panel);addDockWidget(Qt::BottomDockWidgetArea,searchDock_);searchDock_->hide();
+    auto *close=new QPushButton(tr("Закрыть"),panel);layout->addWidget(close,0,Qt::AlignRight);connect(close,&QPushButton::clicked,searchDialog_,&QDialog::hide);searchDialog_->hide();
     searchAction_=edit->addAction(tr("Найти…"),QKeySequence::Find,this,[this]{showSearch(false);});
     replaceAction_=edit->addAction(tr("Найти и заменить…"),QKeySequence("Ctrl+H"),this,[this]{showSearch(true);});
     searchAction_->setObjectName("searchAction");replaceAction_->setObjectName("replaceAction");top->insertAction(settingsAction_,searchAction_);addIconAction("find",searchAction_);
     edit->addAction(tr("Найти далее"),QKeySequence("F3"),this,[this]{if(session_)runSearch(1);});
     edit->addAction(tr("Найти ранее"),QKeySequence("Shift+F3"),this,[this]{if(session_)runSearch(-1);});
-    view->addAction(searchDock_->toggleViewAction());
+    view->addAction(tr("Окно поиска"),this,[this]{showSearch(false);});
     connect(searchPattern_,&QLineEdit::returnPressed,this,[this]{runSearch(1);});
     connect(searchResults_,&QListWidget::itemClicked,this,[this](QListWidgetItem *item){chooseSearchHit(searchResults_->row(item));});
     auto reset=[this]{resetSearch();};
@@ -177,6 +191,7 @@ void MainWindow::refreshStyles(){
         try{files.insert(r.archivePath,BookTools::decodeText(resourceBytes(r.archivePath)));}catch(...){/* unreadable CSS is accessible only after repair */}
     }
     stylesPanel_->setFiles(files);
+    if(family_){const QRegularExpression fontFace(R"(@font-face\s*\{[^}]*?font-family\s*:\s*([^;{}]+))",QRegularExpression::CaseInsensitiveOption);for(const auto &css:files){auto it=fontFace.globalMatch(css);while(it.hasNext()){auto name=it.next().captured(1).trimmed();name.remove('"');name.remove('\'');if(!name.isEmpty()&&family_->findText(name)<0)family_->addItem(name);}}}
 }
 void MainWindow::applyStyle(const QString &path,const QString &before,const QString &after){
     if(!session_||busy_||sourceEditing_||rendererLost_)return;
@@ -231,7 +246,7 @@ void MainWindow::resetSearch(){
 }
 void MainWindow::showSearch(bool replace){
     if(!session_||busy_)return;
-    searchDock_->show();searchDock_->raise();
+    searchDialog_->show();searchDialog_->raise();searchDialog_->activateWindow();searchTabs_->setCurrentIndex(replace?1:0);
     if(sourceEditing_||source_->hasFocus()||(!ready_&&!sourcePath_.isEmpty()))searchMode_->setCurrentIndex(1);
     else if(view_->hasFocus())searchMode_->setCurrentIndex(0);
     if(sourceEditing_)searchScope_->setCurrentIndex(0);
@@ -239,7 +254,7 @@ void MainWindow::showSearch(bool replace){
 }
 void MainWindow::runSearch(int operation){
     if(!session_||busy_||rendererLost_)return;
-    searchDock_->show();
+    searchDialog_->show();
     if(sourceEditing_&&(searchMode_->currentIndex()!=1||searchScope_->currentIndex()!=0)){
         searchStatus_->setText(tr("Сначала примените или отмените правку кода. В редактируемом коде доступен поиск по текущему файлу."));return;
     }
@@ -249,7 +264,8 @@ void MainWindow::runSearch(int operation){
 void MainWindow::scanSearch(int operation){
     const bool code=searchMode_->currentData().toBool(),all=searchScope_->currentIndex()==1;
     const bool regex=searchRegex_->isChecked(),replace=operation==2||operation==3;
-    const QString pattern=searchPattern_->text(),replacement=searchReplacement_->text();
+    auto decode=[this](const QString &input){if(!searchExtended_->isChecked())return input;QString out;for(int i=0;i<input.size();++i){const auto c=input[i];if(c=='\\'&&i+1<input.size()){const auto n=input[i+1];if(n=='n'||n=='r'||n=='t'||n=='\\'){out+=n=='n'?QChar('\n'):n=='r'?QChar('\r'):n=='t'?QChar('\t'):QChar('\\');++i;continue;}}out+=c;}return out;};
+    const QString pattern=decode(searchPattern_->text()),replacement=decode(searchReplacement_->text());
     const QString path=code?sourcePath_:active_;
     const QString key=QStringList{pattern,replacement,QString::number(code),QString::number(all),QString::number(regex),QString::number(searchCase_->isChecked()),QString::number(searchWords_->isChecked()),all?QString():path}.join(QChar(0x1f));
     SearchHit previous;const bool had=key==searchKey_&&searchIndex_>=0&&searchIndex_<searchHits_.size();if(had)previous=searchHits_[searchIndex_];
@@ -276,7 +292,8 @@ void MainWindow::scanSearch(int operation){
         int index=-1;if(had)for(int i=0;i<hits.size();++i)if(hits[i].entry==previous.entry&&sameMatch(hits[i].match,previous.match)){index=i;break;}
         if(!replace){
             if(operation==0){if(index>=0){searchIndex_=index;searchResults_->setCurrentRow(index);}return;}
-            const int count=int(hits.size());index=index<0?(operation<0?count-1:0):(index+operation+count)%count;chooseSearchHit(index);return;
+            const int count=int(hits.size());if(index>=0&&!searchWrap_->isChecked()&&(index+operation<0||index+operation>=count)){searchIndex_=index;searchResults_->setCurrentRow(index);searchStatus_->setText(tr("Достигнута граница области поиска."));return;}
+            index=index<0?(operation<0?count-1:0):(index+operation+count)%count;chooseSearchHit(index);return;
         }
         if(operation==2&&index<0){chooseSearchHit(0);searchStatus_->setText(summary+tr(" • Выбрано первое совпадение. Нажмите «Заменить» ещё раз."));return;}
         const QList<SearchHit> selected=operation==3?hits:QList<SearchHit>{hits[index]};

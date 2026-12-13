@@ -121,6 +121,7 @@ EpubBook EpubArchive::inspect(const QString &filePath) {
             resource.id = attrs.value("id").toString();
             resource.href = attrs.value("href").toString();
             resource.mediaType = attrs.value("media-type").toString();
+            resource.properties = attrs.value("properties").toString();
             const QUrl href(resource.href, QUrl::StrictMode);
             if (href.isValid() && href.isRelative() && href.authority().isEmpty() &&
                 !href.path().startsWith('/') && !href.hasQuery()) {
@@ -177,9 +178,9 @@ void EpubArchive::validateXhtml(const QByteArray &data) {
 
 namespace {
 // Compare raw compressed entry contents, not merely filenames or CRC values.
-void verifyUnchanged(zip_t *before, zip_t *after, zip_uint64_t i) {
+void verifyUnchanged(zip_t *before, zip_t *after, zip_uint64_t i, zip_uint64_t j) {
     zip_stat_t a{}, b{};
-    if (zip_stat_index(before, i, 0, &a) || zip_stat_index(after, i, 0, &b) ||
+    if (zip_stat_index(before, i, 0, &a) || zip_stat_index(after, j, 0, &b) ||
         std::strcmp(a.name, b.name) || a.size != b.size || a.crc != b.crc ||
         a.comp_method != b.comp_method || a.comp_size != b.comp_size ||
         a.encryption_method != b.encryption_method)
@@ -188,7 +189,7 @@ void verifyUnchanged(zip_t *before, zip_t *after, zip_uint64_t i) {
     using File = std::unique_ptr<zip_file_t, decltype(&zip_fclose)>;
     const zip_flags_t flags = ZIP_FL_COMPRESSED | (a.encryption_method == ZIP_EM_NONE ? 0 : ZIP_FL_ENCRYPTED);
     File left(zip_fopen_index(before, i, flags), &zip_fclose);
-    File right(zip_fopen_index(after, i, flags), &zip_fclose);
+    File right(zip_fopen_index(after, j, flags), &zip_fclose);
     if (!left || !right) throw std::runtime_error("Cannot verify original ZIP resource");
     std::array<char, 64 * 1024> x{}, y{};
     zip_uint64_t total = 0;
@@ -262,7 +263,7 @@ void EpubArchive::save(const QString &source, const QString &destination,
         throw std::runtime_error("EPUB member count changed unexpectedly");
     for (zip_int64_t i = 0, count = zip_get_num_entries(original.get(), 0); i < count; ++i) {
         const QString name = QString::fromUtf8(zip_get_name(original.get(), i, 0));
-        if (!changes.contains(name)) verifyUnchanged(original.get(), result.get(), i);
+        if (!changes.contains(name)) verifyUnchanged(original.get(), result.get(), i, i);
         else if (readEntry(result.get(), name) != changes.value(name))
             throw std::runtime_error("Edited chapter failed verification");
     }
@@ -280,4 +281,68 @@ void EpubArchive::save(const QString &source, const QString &destination,
     }
     if (input.error() != QFileDevice::NoError || !output.commit())
         throw std::runtime_error("Cannot commit EPUB; original left unchanged");
+}
+
+
+QStringList EpubArchive::entryPaths(const QString &filePath) {
+    auto archive=openZip(filePath,ZIP_RDONLY);QStringList out;
+    for(zip_int64_t i=0,n=zip_get_num_entries(archive.get(),0);i<n;++i){
+        const auto *name=zip_get_name(archive.get(),i,0);if(!name)throw std::runtime_error("Cannot enumerate EPUB");out.append(QString::fromUtf8(name));
+    }return out;
+}
+void EpubArchive::saveStructure(const QString &source,const QString &destination,
+    const QHash<QString,QByteArray> &changes,const QHash<QString,QByteArray> &additions,const QStringList &removals) {
+    if(QFileInfo(source).absoluteFilePath()==QFileInfo(destination).absoluteFilePath()||QFileInfo::exists(destination))
+        throw std::runtime_error("Structural edit requires a new private snapshot");
+    auto original=openZip(source,ZIP_RDONLY);const auto oldBook=inspect(source);
+    if(zip_name_locate(original.get(),"META-INF/signatures.xml",0)>=0)
+        throw std::runtime_error("Signed EPUBs cannot be structurally edited");
+    if(!changes.contains(oldBook.packagePath))throw std::runtime_error("Structural edit requires an updated OPF");
+    QSet<QString> authorized;for(const auto &r:oldBook.resources)if(!r.archivePath.isEmpty())authorized.insert(r.archivePath);
+    QTemporaryDir staging;if(!staging.isValid())throw std::runtime_error("Cannot stage structural edit");
+    const auto target=staging.filePath("next.epub");
+    if(!QFile::copy(source,target))throw std::runtime_error("Cannot copy EPUB snapshot");
+    auto archive=openZip(target,0);
+    auto replace=[&](const QString &name,const QByteArray &bytes,bool add){
+        if(resolvePackagePath(name)!=name||bytes.size()>kMaxResourceBytes||name=="mimetype"||name.startsWith("META-INF/"))
+            throw std::runtime_error("Invalid structural resource");
+        if(!add&&name!=oldBook.packagePath&&!authorized.contains(name))throw std::runtime_error("Cannot replace non-manifest resource");
+        if(name.endsWith(".xhtml",Qt::CaseInsensitive)||name.endsWith(".html",Qt::CaseInsensitive))validateXhtml(bytes);
+        auto key=name.toUtf8();auto index=zip_name_locate(archive.get(),key.constData(),0);
+        if(add?index>=0:index<0)throw std::runtime_error("Structural resource collision or missing file");
+        if(!add){zip_stat_t stat{};if(zip_stat_index(archive.get(),index,0,&stat)||stat.encryption_method!=ZIP_EM_NONE)throw std::runtime_error("Cannot edit encrypted resource");}
+        auto *data=zip_source_buffer(archive.get(),bytes.constData(),bytes.size(),0);if(!data)throw std::runtime_error("Cannot stage structural resource");
+        const auto rc=add?zip_file_add(archive.get(),key.constData(),data,ZIP_FL_ENC_UTF_8):zip_file_replace(archive.get(),index,data,0);
+        if(rc<0){zip_source_free(data);throw std::runtime_error("Cannot write structural resource");}
+    };
+    for(auto it=changes.cbegin();it!=changes.cend();++it)replace(it.key(),it.value(),false);
+    for(auto it=additions.cbegin();it!=additions.cend();++it)replace(it.key(),it.value(),true);
+    for(const auto &name:removals){
+        if(!authorized.contains(name)||changes.contains(name)||additions.contains(name)||name==oldBook.packagePath)throw std::runtime_error("Invalid resource removal");
+        auto index=zip_name_locate(archive.get(),name.toUtf8().constData(),0);zip_stat_t stat{};
+        if(index<0||zip_stat_index(archive.get(),index,0,&stat)||stat.encryption_method!=ZIP_EM_NONE||zip_delete(archive.get(),index))throw std::runtime_error("Cannot delete structural resource");
+    }
+    auto raw=archive.release();if(zip_close(raw)){zip_discard(raw);throw std::runtime_error("Cannot finalize structural edit");}
+    auto result=openZip(target,ZIP_RDONLY|ZIP_CHECKCONS);auto model=inspect(target);QSet<QString> ids,paths;
+    for(const auto &r:model.resources){
+        if(ids.contains(r.id))throw std::runtime_error("Duplicate manifest ID");
+        ids.insert(r.id);if(r.archivePath.isEmpty())continue;
+        if(paths.contains(r.archivePath)||zip_name_locate(result.get(),r.archivePath.toUtf8().constData(),0)<0)
+            throw std::runtime_error("Invalid manifest resource after structural edit");
+        paths.insert(r.archivePath);
+    }
+    for(const auto &id:model.readingOrder)if(!ids.contains(id))throw std::runtime_error("Spine refers to missing manifest item");
+    for(const auto &name:additions.keys())if(!paths.contains(name))throw std::runtime_error("Added resource not in manifest");
+    for(const auto &name:removals)if(paths.contains(name))throw std::runtime_error("Removed resource still in manifest");
+    for(zip_int64_t i=0,n=zip_get_num_entries(original.get(),0);i<n;++i){
+        QString name=QString::fromUtf8(zip_get_name(original.get(),i,0));
+        auto j=zip_name_locate(result.get(),name.toUtf8().constData(),0);
+        if(removals.contains(name)){if(j>=0)throw std::runtime_error("Removed resource remains");continue;}
+        if(j<0)throw std::runtime_error("Untouched resource missing");
+        if(changes.contains(name)){if(readEntry(result.get(),name,kMaxResourceBytes)!=changes.value(name))throw std::runtime_error("Structural resource verification failed");}
+        else verifyUnchanged(original.get(),result.get(),i,j);
+    }
+    for(auto it=additions.cbegin();it!=additions.cend();++it)if(readEntry(result.get(),it.key(),kMaxResourceBytes)!=it.value())throw std::runtime_error("New resource verification failed");
+    if(readEntry(result.get(),"mimetype")!="application/epub+zip"||QString::fromUtf8(zip_get_name(result.get(),0,0))!="mimetype")throw std::runtime_error("Bad EPUB mimetype");
+    result.reset();if(!QFile::copy(target,destination))throw std::runtime_error("Cannot retain validated structural snapshot");
 }

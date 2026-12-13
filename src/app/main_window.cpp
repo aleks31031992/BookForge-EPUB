@@ -10,6 +10,10 @@
 #include <QColorDialog>
 #include <QClipboard>
 #include <QComboBox>
+#include <QTabBar>
+#include <QDoubleSpinBox>
+#include <QCompleter>
+#include <QAbstractItemView>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDockWidget>
@@ -110,7 +114,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     placeholder_->setWordWrap(true);
     stack_->addWidget(placeholder_);
     view_ = new QWebEngineView(stack_);
-    view_->setContextMenuPolicy(Qt::NoContextMenu);
+    view_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(view_,&QWidget::customContextMenuRequested,this,&MainWindow::showElementMenu);
     view_->setAcceptDrops(false);
     profile_ = createBookProfile(this);
     handler_ = new BookSchemeHandler(profile_);
@@ -118,7 +123,15 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     page_ = new BookPage(profile_, view_);
     view_->setPage(page_);
     stack_->addWidget(view_);
-    setCentralWidget(stack_);
+    auto *editorArea=new QWidget(this);
+    auto *editorLayout=new QVBoxLayout(editorArea);editorLayout->setContentsMargins(0,0,0,0);editorLayout->setSpacing(0);
+    fileTabs_=new QTabBar(editorArea);fileTabs_->setObjectName("openFileTabs");fileTabs_->setTabsClosable(true);fileTabs_->setMovable(true);fileTabs_->setExpanding(false);fileTabs_->setUsesScrollButtons(true);fileTabs_->setElideMode(Qt::ElideMiddle);
+    fileTabs_->hide();editorLayout->addWidget(fileTabs_);editorLayout->addWidget(stack_,1);setCentralWidget(editorArea);
+    connect(fileTabs_,&QTabBar::currentChanged,this,[this](int index){
+        if(index<0||busy_||sourceEditing_)return;
+        if(auto *item=itemForEntry(fileTabs_->tabData(index).toString()))tree_->setCurrentItem(item);
+    });
+    connect(fileTabs_,&QTabBar::tabCloseRequested,this,&MainWindow::closeTab);
 
     status_ = new QLabel(tr("Нет открытой книги"), this);
     statusBar()->addPermanentWidget(status_, 1);
@@ -156,6 +169,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
                     guard->updateDarkPreview();
                     guard->jumpToFragment();
                     guard->refreshOutline();
+                    guard->applyPendingChapterActions();
                 }
                 guard->setBusy(false);
                 guard->applySearchSelection();
@@ -336,19 +350,15 @@ void MainWindow::buildActions() {
     color("foreColor", tr("Цвет"), tr("Цвет текста"), formatBar_, formatMenu);
     color("hiliteColor", tr("Маркер"), tr("Фон выделенного текста"), formatBar_, formatMenu);
     color("pageColor", tr("Фон"), tr("Цвет фона всей главы"), formatBar_, formatMenu);
-    auto *family = new QComboBox(formatBar_);
-    for (const QString &font : QStringList{"serif", "sans-serif", "monospace", "Google Sans", "Georgia", "Arial", "Times New Roman"})
-        family->addItem(font);
-    family->setToolTip(tr("Семейство шрифта"));
-    family->setMaximumWidth(150);
-    colorGroup->addWidget(family);
-    connect(family, &QComboBox::textActivated, this, [this](const QString &font){ command("fontName", font); });
-    auto *size = new QComboBox(formatBar_);
-    for (int i = 1; i <= 7; ++i) size->addItem(QString::number(i), QString::number(i));
-    size->setCurrentIndex(2);
-    size->setToolTip(tr("Размер шрифта (относительный, 1–7)"));
-    colorGroup->addWidget(size);
-    connect(size, &QComboBox::activated, this, [this,size](int i){ command("fontSize", size->itemData(i)); });
+    family_ = new QComboBox(formatBar_);
+    auto fonts=QFontDatabase::families();fonts.prepend("Google Sans");fonts.prepend("monospace");fonts.prepend("sans-serif");fonts.prepend("serif");fonts.removeDuplicates();
+    family_->addItems(fonts);family_->setEditable(true);family_->setInsertPolicy(QComboBox::NoInsert);family_->setToolTip(tr("Все установленные шрифты и шрифты книги"));family_->setMinimumWidth(150);family_->setMaximumWidth(205);
+    family_->completer()->setFilterMode(Qt::MatchContains);colorGroup->addWidget(family_);
+    connect(family_,&QComboBox::textActivated,this,[this](const QString &font){if(!font.trimmed().isEmpty())command("fontName",font.trimmed());});
+    fontSize_=new QComboBox(formatBar_);fontSize_->setEditable(true);fontSize_->setInsertPolicy(QComboBox::NoInsert);
+    for(int pt:{8,9,10,11,12,14,16,18,20,24,28,32,36,48,72})fontSize_->addItem(QString::number(pt)+"pt");
+    fontSize_->setCurrentText("12pt");fontSize_->setToolTip(tr("Размер шрифта: pt, px, em, rem или %"));fontSize_->setMaximumWidth(90);colorGroup->addWidget(fontSize_);
+    connect(fontSize_,&QComboBox::textActivated,this,[this](QString size){size=size.trimmed();if(QRegularExpression("^\\d+(?:[.,]\\d+)?$").match(size).hasMatch())size+="pt";command("fontSizeCss",size);});
 
     add("justifyLeft", tr("←"), tr("По левому краю"), formatBar_, formatMenu, true);
     add("justifyCenter", tr("↔"), tr("По центру"), formatBar_, formatMenu, true);
@@ -356,6 +366,14 @@ void MainWindow::buildActions() {
     add("justifyFull", tr("≡"), tr("По ширине"), formatBar_, formatMenu, true);
     add("insertUnorderedList", tr("• Список"), tr("Маркированный список"), formatBar_, formatMenu, true);
     add("insertOrderedList", tr("1. Список"), tr("Нумерованный список"), formatBar_, formatMenu, true);
+    auto *markers=new QComboBox(formatBar_);markers->setToolTip(tr("Форма маркера списка"));markers->setObjectName("listMarkers");
+    markers->addItem(tr("● Круг"),"disc");markers->addItem(tr("○ Пустой круг"),"circle");markers->addItem(tr("■ Квадрат"),"square");markers->addItem(tr("▸ Треугольник"),"triangle");markers->addItem(tr("◆ Ромб"),"diamond");markers->addItem(tr("➜ Стрелка"),"arrow");markers->addItem(tr("– Тире"),"dash");markers->addItem(tr("✓ Галочка"),"check");markers->setMaximumWidth(125);listGroup->addWidget(markers);
+    connect(markers,&QComboBox::activated,this,[this,markers](int i){command("listMarker",markers->itemData(i));});
+    auto *caseMenu=formatMenu->addMenu(tr("Регистр текста"));
+    auto *caseButton=new QToolButton(formatBar_);caseButton->setText("Aa");caseButton->setToolTip(tr("Изменить регистр текста"));caseButton->setPopupMode(QToolButton::InstantPopup);caseButton->setMenu(caseMenu);textGroup->addWidget(caseButton);
+    for(const auto &[name,mode]:QList<QPair<QString,QString>>{{tr("все строчные"),"lower"},{tr("ВСЕ ПРОПИСНЫЕ"),"upper"},{tr("Как в предложении"),"sentence"}}){
+        auto *a=caseMenu->addAction(name,this,[this,mode]{command("textCase",mode);});actions_.insert("case:"+mode,a);
+    }
     add("indent", tr("→|"), tr("Увеличить отступ"), formatBar_, formatMenu);
     add("outdent", tr("|←"), tr("Уменьшить отступ"), formatBar_, formatMenu);
     add("removeFormat", tr("Очистить"), tr("Очистить форматирование выделения"), formatBar_, formatMenu);
@@ -386,6 +404,7 @@ void MainWindow::buildActions() {
     numericStyle(paragraph,"paragraphIndent",tr("Отступ первой строки (em)"),1.2,0,8,1,"em");
     numericStyle(paragraph,"paragraphSpaceBefore",tr("Интервал перед абзацем (em)"),0.5,0,10,1,"em");
     numericStyle(paragraph,"paragraphSpaceAfter",tr("Интервал после абзаца (em)"),0.5,0,10,1,"em");
+    auto *border=paragraph->addAction(tr("Рамка абзаца…"),this,&MainWindow::editBorder);put("paragraphBorder",border);actions_.insert("paragraphBorder",border);
     auto *clearParagraph = paragraph->addAction(tr("Сбросить применённые свойства абзаца"), this,
         [this] { command("paragraphReset"); });
     actions_.insert("paragraphReset", clearParagraph);
@@ -413,7 +432,9 @@ void MainWindow::buildActions() {
     add("table:mergeRight", tr("Объед. →"), tr("Объединить с ячейкой справа"), tableBar_, tableMenu);
     add("table:mergeDown", tr("Объед. ↓"), tr("Объединить с ячейкой снизу"), tableBar_, tableMenu);
     add("table:split", tr("Разделить"), tr("Разделить объединённую ячейку"), tableBar_, tableMenu);
-    add("table:header", tr("TH/TD"), tr("Переключить заголовочную/обычную ячейку"), tableBar_, tableMenu);
+    add("table:header", tr("TH/TD"), tr("Переключить выделенные ячейки TH/TD"), tableBar_, tableMenu);
+    add("table:makeHeader", tr("TH"), tr("Сделать выделенные ячейки заголовочными (th)"), tableBar_, tableMenu);
+    add("table:makeData", tr("TD"), tr("Сделать выделенные ячейки обычными (td)"), tableBar_, tableMenu);
     color("table:cellColor", tr("Фон ячейки"), tr("Цвет фона текущей ячейки"), tableBar_, tableMenu);
     auto *align = new QComboBox(tableBar_);
     align->addItem(tr("Верх"), "top"); align->addItem(tr("Центр"), "middle"); align->addItem(tr("Низ"), "bottom");
@@ -424,8 +445,11 @@ void MainWindow::buildActions() {
     numericStyle(cellProperties,"table:cellPadding",tr("Внутренний отступ ячейки (px)"),4,0,50,0,"%numeric");
     numericStyle(cellProperties,"table:cellBorder",tr("Толщина границы (px)"),1,0,10,0,"%numeric");
     numericStyle(cellProperties,"table:tableWidth",tr("Ширина таблицы (%)"),100,10,100,0,"%numeric");
+    add("table:joinPrevious", tr("Объед. ↑"), tr("Объединить с предыдущей таблицей"), tableBar_, tableMenu);
+    add("table:joinNext", tr("Объед. ↓"), tr("Объединить со следующей таблицей"), tableBar_, tableMenu);
     add("table:delete", tr("Удалить таблицу"), tr("Удалить всю таблицу"), tableBar_, tableMenu);
     buildWorkspaceTools(file,editMenu,viewMenu,topBar);
+    buildImageBar();
 }
 
 void MainWindow::refreshUi() {
@@ -436,7 +460,10 @@ void MainWindow::refreshUi() {
     if(stylesPanel_)stylesPanel_->setEnabled(session_&&!busy_&&!sourceEditing_&&!rendererLost_);
     if(searchAction_)searchAction_->setEnabled(session_&&!busy_&&!rendererLost_);
     if(replaceAction_)replaceAction_->setEnabled(session_&&!busy_&&!rendererLost_);
-    if(searchDock_)searchDock_->widget()->setEnabled(session_&&!busy_&&!rendererLost_);
+    if(searchDialog_)searchDialog_->setEnabled(session_&&!busy_&&!rendererLost_);
+    if(fileTabs_)fileTabs_->setEnabled(!busy_&&!sourceEditing_);
+    if(imageBar_)imageBar_->setEnabled(!busy_&&ready_&&!sourceEditing_);
+    if(globalStylesAction_)globalStylesAction_->setEnabled(session_&&!busy_&&!sourceEditing_&&!rendererLost_);
     save_->setEnabled(!busy_ && !sourceEditing_ && session_ && !rendererLost_);
     saveAs_->setEnabled(save_->isEnabled());
     tree_->setEnabled(!busy_ && !sourceEditing_);
@@ -488,30 +515,36 @@ void MainWindow::openBook(const QString &path) {
         savePath_.clear(); book_ = book;
         handler_->setBook(snapshot_, book_);
         refreshStyles();
+        {QSignalBlocker tabs(fileTabs_);while(fileTabs_->count())fileTabs_->removeTab(0);}
+        outlineCache_.clear();outlineCacheDraft_.clear();pendingHeading_=-1;pendingImage_.clear();pendingBookmark_.clear();
+        setWindowTitle(QFileInfo(path).fileName()+" — BookForge EPUB[*]");
+        rebuildBookTree();
+    } catch (const std::exception &e) { showError(QString::fromUtf8(e.what())); }
+}
+
+void MainWindow::rebuildBookTree(const QString &target) {
         QSignalBlocker block(tree_);
         tree_->clear();
-        auto *root = new QTreeWidgetItem(tree_, {book.title.isEmpty() ? QFileInfo(path).fileName() : book.title});
+        auto *root = new QTreeWidgetItem(tree_, {book_.title.isEmpty() ? QFileInfo(originalPath_).fileName() : book_.title});
         auto *spine = new QTreeWidgetItem(root, {tr("Главы (порядок чтения)")});
         auto *resources = new QTreeWidgetItem(root, {tr("Ресурсы EPUB")});
         QTreeWidgetItem *first = nullptr;
-        for (const auto &id : book.readingOrder) {
-            for (int i = 0; i < book.resources.size(); ++i) if (book.resources[i].id == id) {
-                auto *item = new QTreeWidgetItem(spine, {book.resources[i].href});
+        for (const auto &id : book_.readingOrder) {
+            for (int i = 0; i < book_.resources.size(); ++i) if (book_.resources[i].id == id) {
+                auto *item = new QTreeWidgetItem(spine, {book_.resources[i].href});
                 item->setData(0, ResourceRole, i);
-                if (!first && book.resources[i].editable()) first = item;
+                if (!first && book_.resources[i].editable()) first = item;
                 break;
             }
         }
-        for (int i = 0; i < book.resources.size(); ++i) {
-            auto *item = new QTreeWidgetItem(resources, {book.resources[i].href});
+        for (int i = 0; i < book_.resources.size(); ++i) {
+            auto *item = new QTreeWidgetItem(resources, {book_.resources[i].href});
             item->setData(0, ResourceRole, i);
-            if (!first && book.resources[i].editable()) first = item;
+            if (!first && book_.resources[i].editable()) first = item;
         }
         root->setExpanded(true); spine->setExpanded(true);
-        setWindowTitle(QFileInfo(path).fileName() + " — BookForge EPUB[*]");
-        tree_->setCurrentItem(first ? first : root);
-        loadResource(first ? first : root);
-    } catch (const std::exception &e) { showError(QString::fromUtf8(e.what())); }
+        auto *chosen=target.isEmpty()?first:itemForEntry(target);if(!chosen)chosen=first?first:root;
+        tree_->setCurrentItem(chosen);loadResource(chosen);
 }
 
 void MainWindow::chooseResource(QTreeWidgetItem *item) {
@@ -533,6 +566,7 @@ void MainWindow::loadResource(QTreeWidgetItem *item) {
     sourceStatus_->setText(tr("Выберите текстовый ресурс."));
     if(outline_) outline_->clear();
     currentItem_ = item;
+    updateImageBar({});
     ready_ = false; loading_ = false; currentDirty_ = false; active_.clear();
     stack_->setCurrentWidget(placeholder_);
     const auto data = item ? item->data(0, ResourceRole) : QVariant();
@@ -544,6 +578,7 @@ void MainWindow::loadResource(QTreeWidgetItem *item) {
         return;
     }
     const auto &resource = book_.resources.at(data.toInt());
+    ensureTab(resource.archivePath);
     properties_->setText(properties_->text() + tr("\n\nФайл: %1\nТип: %2\nID: %3").arg(resource.href, resource.mediaType, resource.id));
     sourcePath_=resource.archivePath;sourceType_=resource.mediaType;sourceWritable_=resource.sourceEditable();
     highlighter_->setLanguage(sourceType_=="text/css");
@@ -553,6 +588,7 @@ void MainWindow::loadResource(QTreeWidgetItem *item) {
         placeholder_->setText(tr("Этот ресурс не является главой XHTML.\nТекстовые ресурсы доступны в панели кода (F4)."));
         setBusy(false);
         applySearchSelection();
+        refreshOutline();
         return;
     }
     try {
@@ -731,6 +767,14 @@ void MainWindow::pollState() {
             self->setWindowModified(self->unsaved_ || self->currentDirty_);
             self->actions_.value("undo")->setEnabled(state.value("undo").toBool());
             self->actions_.value("redo")->setEnabled(state.value("redo").toBool());
+            self->updateImageBar(state.value("image").toMap());
+            if(self->family_&&!self->family_->hasFocus()&&!self->family_->lineEdit()->hasFocus()&&!self->family_->view()->isVisible()){
+                QString name=state.value("fontFamily").toString().section(',',0,0).trimmed();name.remove('"');name.remove('\'');
+                if(!name.isEmpty()){QSignalBlocker b(self->family_);self->family_->setCurrentText(name);}
+            }
+            if(self->fontSize_&&!self->fontSize_->hasFocus()&&!self->fontSize_->lineEdit()->hasFocus()&&!self->fontSize_->view()->isVisible()){
+                const auto size=state.value("fontSize").toString();if(!size.isEmpty()){QSignalBlocker b(self->fontSize_);self->fontSize_->setCurrentText(size);}
+            }
             const auto formats = state.value("formats").toMap();
             for (auto it = formats.cbegin(); it != formats.cend(); ++it)
                 if (auto *a = self->actions_.value(it.key())) a->setChecked(it.value().toBool());
@@ -805,16 +849,19 @@ void MainWindow::buildSourceDock() {
     connect(sourceDock_,&QDockWidget::visibilityChanged,this,[this](bool visible){
         if(visible && !sourceEditing_) {sourceRevision_=-1;pollState();}
     });
-    outlineDock_=new QDockWidget(tr("Заголовки главы"),this);
+    outlineDock_=new QDockWidget(tr("Заголовки"),this);
     outlineDock_->setObjectName("outlineDock");
-    outline_=new QTreeWidget(outlineDock_);outline_->setHeaderHidden(true);
-    outlineDock_->setWidget(outline_);
-    addDockWidget(Qt::LeftDockWidgetArea,outlineDock_);
-    outlineDock_->hide();
+    auto *outlinePanel=new QWidget(outlineDock_);auto *outlineLayout=new QVBoxLayout(outlinePanel);outlineLayout->setContentsMargins(4,4,4,4);
+    outlineScope_=new QComboBox(outlinePanel);outlineScope_->setObjectName("outlineScope");outlineScope_->addItems({tr("Вся книга"),tr("Текущий файл")});outlineScope_->setCurrentIndex(QSettings().value("outline/scope",0).toInt());
+    outline_=new QTreeWidget(outlinePanel);outline_->setHeaderHidden(true);outlineLayout->addWidget(outlineScope_);outlineLayout->addWidget(outline_,1);outlineDock_->setWidget(outlinePanel);
+    addDockWidget(Qt::LeftDockWidgetArea,outlineDock_);outlineDock_->hide();
+    connect(outlineScope_,&QComboBox::currentIndexChanged,this,[this](int index){QSettings().setValue("outline/scope",index);refreshOutline();});
     connect(outline_,&QTreeWidget::itemClicked,this,[this](QTreeWidgetItem *item,int){
-        if(!ready_||busy_||sourceEditing_)return;
-        page_->runJavaScript(QString("BookForge.jumpHeading(%1)").arg(item->data(0,Qt::UserRole).toInt()),world);
-        view_->setFocus();
+        if(busy_||sourceEditing_)return;
+        const auto entry=item->data(0,Qt::UserRole+1).toString();if(entry.isEmpty())return;
+        const int idx=item->data(0,Qt::UserRole).toInt();
+        if(entry==active_&&ready_){page_->runJavaScript(QString("BookForge.jumpHeading(%1)").arg(idx),world);view_->setFocus();}
+        else{pendingHeading_=idx;navigateTo(entry,{});}
     });
 }
 
@@ -989,7 +1036,7 @@ QTreeWidgetItem *MainWindow::itemForEntry(const QString &entry) const {
         const auto data=(*it)->data(0,ResourceRole);
         if(data.isValid()&&data.toInt()>=0&&data.toInt()<book_.resources.size()) {
             const auto &r=book_.resources.at(data.toInt());
-            if(r.sourceEditable()&&r.archivePath==entry)return *it;
+            if(!entry.isEmpty()&&r.archivePath==entry)return *it;
         }
         ++it;
     }
@@ -1042,20 +1089,36 @@ void MainWindow::showOutline() {
 }
 
 void MainWindow::refreshOutline() {
-    if(!ready_||!outlineDock_->isVisible())return;
+    if(!outlineDock_->isVisible()||!session_)return;
     const auto token=generation_;
-    page_->runJavaScript("BookForge.outline()",world,[guard=QPointer<MainWindow>(this),token](const QVariant &v){
+    auto render=[guard=QPointer<MainWindow>(this),token](const QVariant &v){
         if(!guard||token!=guard->generation_)return;
-        auto *tree=guard->outline_;tree->clear();
-        QList<QPair<int,QTreeWidgetItem*>> stack;
-        for(const auto &item:v.toList()){
-            const auto m=item.toMap();const int level=m.value("level").toInt();
-            while(!stack.isEmpty()&&stack.last().first>=level)stack.removeLast();
-            const QString label=QString("H%1  %2").arg(level).arg(m.value("text").toString().left(150));
-            auto *node=stack.isEmpty()?new QTreeWidgetItem(tree,{label}):new QTreeWidgetItem(stack.last().second,{label});
-            node->setData(0,Qt::UserRole,m.value("index"));
-            stack.append({level,node});
-        }
-        tree->expandAll();
-    });
+        auto *self=guard.data();auto *tree=self->outline_;tree->clear();
+        QList<QPair<int,QString>> live;for(const auto &item:v.toList()){const auto m=item.toMap();live.append({m.value("level").toInt(),m.value("text").toString()});}
+        auto append=[&](QTreeWidgetItem *parent,const QString &entry,const QList<QPair<int,QString>> &headings){
+            QList<QPair<int,QTreeWidgetItem*>> stack;
+            for(int i=0;i<headings.size();++i){const auto &h=headings[i];while(!stack.isEmpty()&&stack.last().first>=h.first)stack.removeLast();
+                QString label=QString("H%1  %2").arg(h.first).arg(h.second.left(150));
+                auto *node=stack.isEmpty()?(parent?new QTreeWidgetItem(parent,{label}):new QTreeWidgetItem(tree,{label})):new QTreeWidgetItem(stack.last().second,{label});
+                node->setData(0,Qt::UserRole,i);node->setData(0,Qt::UserRole+1,entry);stack.append({h.first,node});
+            }
+        };
+        if(self->outlineScope_->currentIndex()==1)append(nullptr,self->active_,live);
+        else{
+            for(const auto &id:self->book_.readingOrder)for(const auto &r:self->book_.resources)if(r.id==id&&r.editable()){
+                QList<QPair<int,QString>> heads;
+                if(r.archivePath==self->active_)heads=live;
+                else try{
+                    const auto draft=self->drafts_.value(r.archivePath);
+                    if(!self->outlineCache_.contains(r.archivePath)||self->outlineCacheDraft_.value(r.archivePath)!=draft){
+                        self->outlineCache_[r.archivePath]=BookStructure::headings(self->resourceBytes(r.archivePath));self->outlineCacheDraft_[r.archivePath]=draft;
+                    }
+                    heads=self->outlineCache_.value(r.archivePath);
+                }catch(...){continue;}
+                if(!heads.isEmpty()){auto *file=new QTreeWidgetItem(tree,{QFileInfo(r.archivePath).fileName()});file->setToolTip(0,r.archivePath);append(file,r.archivePath,heads);}
+                break;
+            }
+        }tree->expandAll();
+    };
+    if(ready_)page_->runJavaScript("BookForge.outline()",world,render);else render(QVariant());
 }

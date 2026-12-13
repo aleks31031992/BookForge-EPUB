@@ -1,0 +1,206 @@
+#include "main_window.h"
+#include "style_panel.h"
+#include "../editor/book_page.h"
+#include <QTabBar>
+#include <QTreeWidget>
+#include <QSignalBlocker>
+#include <QFile>
+#include <QFileInfo>
+#include <QFileDialog>
+#include <QImageReader>
+#include <QImage>
+#include <QMessageBox>
+#include <QInputDialog>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QDoubleSpinBox>
+#include <QColorDialog>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QToolBar>
+#include <QLabel>
+#include <QPushButton>
+#include <QPointer>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QWebEngineScript>
+#include <QTemporaryDir>
+#include <QDockWidget>
+#include <QStatusBar>
+#include <QAction>
+#include <QMenu>
+#include <QWebEngineView>
+#include <stdexcept>
+
+namespace {
+constexpr auto world=QWebEngineScript::ApplicationWorld;
+QString args(const QVariantList &v){return QString::fromUtf8(QJsonDocument(QJsonArray::fromVariantList(v)).toJson(QJsonDocument::Compact));}
+}
+void MainWindow::ensureTab(const QString &entry){
+    if(entry.isEmpty())return;
+    QSignalBlocker b(fileTabs_);int i=0;
+    for(;i<fileTabs_->count();++i)if(fileTabs_->tabData(i).toString()==entry)break;
+    if(i==fileTabs_->count()){i=fileTabs_->addTab(QFileInfo(entry).fileName());fileTabs_->setTabData(i,entry);fileTabs_->setTabToolTip(i,entry);}
+    fileTabs_->setCurrentIndex(i);fileTabs_->show();
+}
+void MainWindow::closeTab(int index){
+    if(busy_||sourceEditing_||index<0||index>=fileTabs_->count())return;
+    const auto entry=fileTabs_->tabData(index).toString();
+    auto remove=[this,entry](bool ok){
+        if(!ok)return;QSignalBlocker b(fileTabs_);int i=0;for(;i<fileTabs_->count();++i)if(fileTabs_->tabData(i).toString()==entry)break;
+        if(i>=fileTabs_->count())return;
+        const bool current=i==fileTabs_->currentIndex();fileTabs_->removeTab(i);fileTabs_->setVisible(fileTabs_->count()>0);
+        if(current){auto *item=fileTabs_->count()?itemForEntry(fileTabs_->tabData(fileTabs_->currentIndex()).toString()):tree_->topLevelItem(0);
+            QSignalBlocker treeBlock(tree_);tree_->setCurrentItem(item);loadResource(item);}
+    };
+    if(index==fileTabs_->currentIndex())capture(remove);else remove(true);
+}
+void MainWindow::updateResourceTabs(){
+    QSignalBlocker b(fileTabs_);
+    for(int i=fileTabs_->count()-1;i>=0;--i){bool found=false;for(const auto &r:book_.resources)if(r.archivePath==fileTabs_->tabData(i).toString()){found=true;break;}if(!found)fileTabs_->removeTab(i);}
+    fileTabs_->setVisible(fileTabs_->count()>0);
+}
+void MainWindow::performStructure(std::function<BookStructure::Edit(const QString &)> operation,std::function<void(const BookStructure::Edit &)> after){
+    if(!session_||busy_||sourceEditing_||rendererLost_||(stylesPanel_&&!stylesPanel_->confirmDiscard()))return;
+    capture([this,operation=std::move(operation),after=std::move(after)](bool ok){
+        if(!ok)return;setBusy(true);
+        try{
+            auto next=std::make_unique<QTemporaryDir>();if(!next->isValid())throw std::runtime_error("Cannot create temporary EPUB");
+            const auto base=next->filePath("base.epub"),dest=next->filePath("source.epub");
+            if(drafts_.isEmpty()){if(!QFile::copy(snapshot_,base))throw std::runtime_error("Cannot copy EPUB");}
+            else EpubArchive::save(snapshot_,base,drafts_);
+            const auto edit=operation(base);
+            if(edit.changes.isEmpty()&&edit.additions.isEmpty()&&edit.removals.isEmpty()){setBusy(false);if(after)after(edit);return;}
+            EpubArchive::saveStructure(base,dest,edit.changes,edit.additions,edit.removals);
+            const auto book=EpubArchive::inspect(dest);QFile::remove(base);
+            ++generation_;pollPending_=false;ready_=loading_=false;active_.clear();currentItem_=nullptr;
+            session_=std::move(next);snapshot_=dest;book_=book;drafts_.clear();currentDirty_=false;unsaved_=true;
+            navigation_.clear();pendingFragment_.clear();pendingHeading_=-1;pendingImage_.clear();pendingBookmark_.clear();
+            handler_->setBook(snapshot_,book_);outlineCache_.clear();outlineCacheDraft_.clear();resetSearch();updateResourceTabs();refreshStyles();
+            if(after)after(edit);rebuildBookTree(edit.target);
+            statusBar()->showMessage(tr("Структура книги изменена. Сохраните EPUB."),6000);
+        }catch(const std::exception &e){setBusy(false);showError(QString::fromUtf8(e.what()));}
+    });
+}
+void MainWindow::splitChapter(){
+    if(!ready_||busy_||sourceEditing_)return;
+    const auto token=generation_;page_->runJavaScript("BookForge.splitLocation()",world,[g=QPointer<MainWindow>(this),token](const QVariant &v){
+        if(!g||token!=g->generation_||g->busy_)return;auto *self=g.data();const auto m=v.toMap();
+        if(!m.value("ok").toBool()){self->showError(m.value("error").toString());return;}
+        const auto entry=self->active_,tag=m.value("tag").toString();const auto path=m.value("path").toList();
+        if(QMessageBox::question(self,tr("Разделить XHTML"),tr("Начать новый файл с текущего абзаца (или целой таблицы/списка)? Ссылки и порядок чтения будут обновлены."))!=QMessageBox::Yes)return;
+        self->performStructure([entry,tag,path](const QString &p){return BookStructure::split(p,entry,path,tag);});
+    });
+}
+void MainWindow::mergeChapter(bool previous){
+    if(!ready_||busy_||sourceEditing_)return;
+    QStringList order;for(const auto &id:book_.readingOrder)for(const auto &r:book_.resources)if(r.id==id){order.append(r.archivePath);break;}
+    const int i=order.indexOf(active_),j=i+(previous?-1:1);if(i<0||j<0||j>=order.size()){statusBar()->showMessage(tr("Нет соседнего файла в этом направлении."),5000);return;}
+    const QString first=order[qMin(i,j)],second=order[qMax(i,j)];
+    if(QMessageBox::question(this,tr("Объединить XHTML"),tr("Объединить %1 и %2 в один файл? Ссылки будут перенаправлены.").arg(QFileInfo(first).fileName(),QFileInfo(second).fileName()))!=QMessageBox::Yes)return;
+    performStructure([first,second](const QString &p){return BookStructure::merge(p,first,second);});
+}
+void MainWindow::insertPicture(){
+    if(!ready_||busy_||sourceEditing_)return;
+    QDialog dlg(this);dlg.setWindowTitle(tr("Вставить изображение"));auto *form=new QFormLayout(&dlg);
+    auto *choice=new QComboBox(&dlg);choice->addItem(tr("Импортировать из файла…"),QString());
+    for(const auto &r:book_.resources)if(r.mediaType.startsWith("image/")&&!r.archivePath.isEmpty())choice->addItem(r.href,r.archivePath);
+    form->addRow(tr("Изображение"),choice);auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dlg);form->addRow(buttons);connect(buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+    if(dlg.exec()!=QDialog::Accepted)return;const auto entry=active_,existing=choice->currentData().toString();
+    if(!existing.isEmpty()){command("insertImage",QVariantMap{{"src",BookStructure::relativeUrl(entry,existing)},{"alt",QFileInfo(existing).completeBaseName()}});return;}
+    const auto file=QFileDialog::getOpenFileName(this,tr("Импортировать рисунок"),{},tr("Изображения (*.png *.jpg *.jpeg *.gif)"));if(file.isEmpty())return;
+    QFile f(file);QImageReader reader(file);const auto format=reader.format();const auto size=reader.size();
+    const QString mime=format=="png"?"image/png":format=="jpeg"?"image/jpeg":format=="gif"?"image/gif":QString();
+    if(mime.isEmpty()||!size.isValid()||qint64(size.width())*size.height()>64000000||f.size()>64*1024*1024||!f.open(QIODevice::ReadOnly)||reader.read().isNull()){showError(tr("Некорректное или слишком большое изображение PNG, JPEG или GIF."));return;}
+    const auto bytes=f.readAll();const auto name=QFileInfo(file).fileName();const auto token=generation_;
+    page_->runJavaScript("BookForge.bookmark()",world,[g=QPointer<MainWindow>(this),token,entry,name,bytes,mime](const QVariant &mark){
+        if(!g||token!=g->generation_||g->busy_)return;auto *self=g.data();
+        self->performStructure([entry,name,bytes,mime](const QString &p){return BookStructure::addImage(p,entry,name,bytes,mime);},[self,mark](const BookStructure::Edit &e){
+            self->pendingBookmark_=mark;self->pendingImage_={{"src",BookStructure::relativeUrl(e.target,e.resource)},{"alt",QFileInfo(e.resource).completeBaseName()}};
+        });
+    });
+}
+void MainWindow::applyPendingChapterActions(){
+    if(pendingHeading_>=0){const int i=pendingHeading_;pendingHeading_=-1;page_->runJavaScript(QString("BookForge.jumpHeading(%1)").arg(i),world);}
+    if(!pendingImage_.isEmpty()){
+        const auto a=args({pendingBookmark_,pendingImage_});pendingImage_.clear();pendingBookmark_.clear();
+        page_->runJavaScript("((a)=>{BookForge.restoreBookmark(a[0]);return BookForge.command('insertImage',a[1]);})("+a+")",world,[g=QPointer<MainWindow>(this)](const QVariant &v){if(g&&!v.toMap().value("ok").toBool())g->showError(v.toMap().value("error").toString());});
+    }
+}
+void MainWindow::globalStyleEditor(){
+    const auto entry=active_.isEmpty()?sourcePath_:active_;
+    performStructure([entry](const QString &p){return BookStructure::globalStyles(p,entry);},[this](const BookStructure::Edit &e){stylesDock_->show();stylesDock_->raise();stylesPanel_->selectFile(e.resource);});
+}
+void MainWindow::buildImageBar(){
+    imageBar_=new QToolBar(tr("Свойства изображения"),this);imageBar_->setObjectName("imagePropertiesBar");imageBar_->setMovable(false);addToolBarBreak();addToolBar(imageBar_);
+    imageSource_=new QLabel(imageBar_);imageSource_->setMaximumWidth(130);imageBar_->addWidget(imageSource_);
+    auto field=[this](const QString &label,int width){imageBar_->addWidget(new QLabel(label,imageBar_));auto *f=new QLineEdit(imageBar_);f->setMaximumWidth(width);f->setToolTip(label);imageBar_->addWidget(f);return f;};
+    imageAlt_=field(tr("Альт."),150);imageTitle_=field(tr("Заголовок"),130);imageWidth_=field(tr("Шир."),65);imageHeight_=field(tr("Выс."),65);imageCaption_=field(tr("Подпись"),190);
+    auto *apply=new QPushButton(tr("Применить"),imageBar_);imageBar_->addWidget(apply);
+    connect(apply,&QPushButton::clicked,this,[this]{command("imageProperties",QVariantMap{{"alt",imageAlt_->text()},{"title",imageTitle_->text()},{"width",imageWidth_->text()},{"height",imageHeight_->text()},{"caption",imageCaption_->text()}});});
+    imageBar_->hide();
+}
+void MainWindow::updateImageBar(const QVariantMap &image){
+    if(!imageBar_)return;if(image.isEmpty()){imageState_.clear();imageBar_->hide();return;}
+    if(image==imageState_&&imageBar_->isVisible())return;imageState_=image;
+    const auto src=image.value("src").toString();imageSource_->setText(QFileInfo(src).fileName().left(23));imageSource_->setToolTip(src);
+    imageAlt_->setText(image.value("alt").toString());imageTitle_->setText(image.value("title").toString());imageWidth_->setText(image.value("width").toString());imageHeight_->setText(image.value("height").toString());imageCaption_->setText(image.value("caption").toString());imageBar_->show();
+}
+void MainWindow::editBorder(){
+    if(!ready_||busy_)return;
+    QDialog dlg(this);dlg.setWindowTitle(tr("Рамка абзаца"));auto *form=new QFormLayout(&dlg);
+    auto *style=new QComboBox(&dlg);style->addItem(tr("Сплошная"),"solid");style->addItem(tr("Пунктирная"),"dashed");style->addItem(tr("Точечная"),"dotted");style->addItem(tr("Двойная"),"double");style->addItem(tr("Без рамки"),"none");form->addRow(tr("Тип рамки"),style);
+    auto number=[&](const QString &label,double value){auto *s=new QDoubleSpinBox(&dlg);s->setRange(0,100);s->setDecimals(1);s->setSingleStep(0.5);s->setSuffix(" pt");s->setValue(value);form->addRow(label,s);return s;};
+    auto *width=number(tr("Толщина"),1),*radius=number(tr("Скругление"),0),*padding=number(tr("Внутренний отступ"),4);
+    QColor color("#808080");auto *colorButton=new QPushButton(color.name(),&dlg);form->addRow(tr("Цвет"),colorButton);connect(colorButton,&QPushButton::clicked,&dlg,[&]{auto c=QColorDialog::getColor(color,&dlg,tr("Цвет рамки"));if(c.isValid()){color=c;colorButton->setText(c.name());}});
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dlg);form->addRow(buttons);connect(buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+    if(dlg.exec()==QDialog::Accepted)command("paragraphBorder",QVariantMap{{"style",style->currentData()},{"width",width->value()},{"radius",radius->value()},{"padding",padding->value()},{"color",color.name()}});
+}
+
+void MainWindow::showElementMenu(const QPoint &position){
+    if(!ready_||busy_||sourceEditing_)return;const auto token=generation_;
+    const double zoom=view_->zoomFactor();const QPoint screen=view_->mapToGlobal(position);
+    page_->runJavaScript(QString("BookForge.prepareContext(%1,%2)").arg(position.x()/zoom).arg(position.y()/zoom),world,
+        [g=QPointer<MainWindow>(this),token,screen](const QVariant &v){
+        if(!g||token!=g->generation_||g->busy_||!g->ready_)return;auto *self=g.data();const auto m=v.toMap();if(m.isEmpty())return;
+        QMenu menu(self);const auto tag=m.value("tag").toString();menu.addSection(QString("<%1>").arg(tag));
+        auto from=[self](QMenu *target,const QString &id){if(auto *action=self->actions_.value(id)){auto *copy=target->addAction(action->icon(),action->text());QObject::connect(copy,&QAction::triggered,self,[self,action,id]{if(action->isEnabled())action->trigger();else if(id.startsWith("table:")&&id!="table:cellColor"&&id!="table:cellPadding"&&id!="table:cellBorder")self->command(id);});copy->setEnabled(action->isEnabled()||id.startsWith("table:"));}};
+        auto direct=[self](QMenu *target,const QString &label,const QString &command,const QVariant &value=QVariant()){target->addAction(label,self,[self,command,value]{self->command(command,value);});};
+        if(m.value("table").toBool()){
+            menu.addSection(self->tr("Таблица · ячеек: %1").arg(qMax(1,m.value("cells").toInt())));
+            direct(&menu,self->tr("Заголовочные ячейки (th)"),"table:makeHeader");direct(&menu,self->tr("Обычные ячейки (td)"),"table:makeData");
+            auto *rows=menu.addMenu(self->tr("Строки и столбцы"));for(const auto &id:QStringList{"table:rowBefore","table:rowAfter","table:rowDelete","table:colBefore","table:colAfter","table:colDelete"})from(rows,id);
+            auto *cells=menu.addMenu(self->tr("Ячейки"));for(const auto &id:QStringList{"table:mergeRight","table:mergeDown","table:split","table:cellColor","table:cellPadding","table:cellBorder"})from(cells,id);
+            from(&menu,"table:joinPrevious");from(&menu,"table:joinNext");from(&menu,"table:delete");menu.addSeparator();
+        }
+        if(m.value("image").toBool()){
+            menu.addAction(self->tr("Свойства изображения"),self,[self]{self->pollState();self->imageBar_->show();self->imageAlt_->setFocus();});
+            direct(&menu,self->tr("Удалить изображение"),"contextDelete");
+        }else if(m.value("rule").toBool())direct(&menu,self->tr("Удалить разделительную линию"),"removeHorizontalRule");
+        else{
+            auto *format=menu.addMenu(self->tr("Формат текста"));for(const auto &id:QStringList{"bold","italic","underline","strikeThrough","subscript","superscript","foreColor","hiliteColor","removeFormat"})from(format,id);
+            auto *type=menu.addMenu(self->tr("Тип абзаца"));direct(type,self->tr("Абзац"),"formatBlock","p");for(int i=1;i<=6;++i)direct(type,self->tr("Заголовок H%1").arg(i),"formatBlock","h"+QString::number(i));direct(type,self->tr("Цитата"),"formatBlock","blockquote");
+            auto *alignment=menu.addMenu(self->tr("Выравнивание"));for(const auto &id:QStringList{"justifyLeft","justifyCenter","justifyRight","justifyFull","indent","outdent"})from(alignment,id);
+            auto *list=menu.addMenu(self->tr("Список"));from(list,"insertOrderedList");from(list,"insertUnorderedList");
+            for(const auto &pair:QList<QPair<QString,QString>>{{"disc",self->tr("● Круг")},{"circle",self->tr("○ Пустой круг")},{"square",self->tr("■ Квадрат")},{"triangle",self->tr("▸ Треугольник")},{"diamond",self->tr("◆ Ромб")},{"arrow",self->tr("➜ Стрелка")}})direct(list,pair.second,"listMarker",pair.first);
+            from(&menu,"paragraphBorder");from(&menu,"paragraphBackground");
+            if(m.value("link").toBool()){
+                menu.addAction(self->tr("Изменить адрес ссылки…"),self,[self,m]{bool ok=false;const auto href=QInputDialog::getText(self,self->tr("Ссылка"),self->tr("Адрес"),QLineEdit::Normal,m.value("href").toString(),&ok);if(ok)self->command("contextLink",href);});
+                from(&menu,"unlink");
+            }
+            auto *insert=menu.addMenu(self->tr("Вставить"));from(insert,"insertPicture");from(insert,"insertHorizontalRule");insert->addAction(self->tr("Таблица…"),self,&MainWindow::insertTable);insert->addAction(self->tr("Ссылка…"),self,&MainWindow::createLink);
+        }
+        if(tag!="body"){
+            menu.addSeparator();menu.addAction(self->tr("Свойства элемента <%1>…").arg(tag),self,[self,m,tag]{
+                QDialog dlg(self);dlg.setWindowTitle(self->tr("Свойства <%1>").arg(tag));auto *form=new QFormLayout(&dlg);
+                auto field=[&](const QString &label,const QString &key){auto *f=new QLineEdit(m.value(key).toString(),&dlg);form->addRow(label,f);return f;};
+                auto *id=field(self->tr("Идентификатор (id)"),"id"),*klass=field(self->tr("Класс CSS"),"className"),*title=field(self->tr("Подсказка"),"title"),*style=field(self->tr("Стиль CSS"),"style");
+                auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dlg);form->addRow(buttons);QObject::connect(buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);QObject::connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+                if(dlg.exec()==QDialog::Accepted)self->command("contextProperties",QVariantMap{{"id",id->text()},{"className",klass->text()},{"title",title->text()},{"style",style->text()}});
+            });
+            if(!m.value("table").toBool()&&!m.value("image").toBool()&&!m.value("rule").toBool())menu.addAction(self->tr("Удалить элемент <%1>…").arg(tag),self,[self]{if(QMessageBox::question(self,self->tr("Удалить элемент"),self->tr("Удалить элемент вместе с содержимым?"))==QMessageBox::Yes)self->command("contextDelete");});
+        }
+        menu.exec(screen);
+    });
+}
