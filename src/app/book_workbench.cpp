@@ -35,6 +35,7 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QCheckBox>
+#include <QRegularExpression>
 #include <QWebEngineView>
 #include <stdexcept>
 
@@ -119,7 +120,7 @@ void MainWindow::insertPicture(){
     const QString mime=format=="png"?"image/png":format=="jpeg"?"image/jpeg":format=="gif"?"image/gif":QString();
     if(mime.isEmpty()||!size.isValid()||qint64(size.width())*size.height()>64000000||f.size()>64*1024*1024||!f.open(QIODevice::ReadOnly)||reader.read().isNull()){showError(tr("Некорректное или слишком большое изображение PNG, JPEG или GIF."));return;}
     const auto bytes=f.readAll();const auto name=QFileInfo(file).fileName();const auto token=generation_;
-    page_->runJavaScript("BookForge.bookmark()",world,[g=QPointer<MainWindow>(this),token,entry,name,bytes,mime](const QVariant &mark){
+    page_->runJavaScript("BookForge.insertionBookmark()",world,[g=QPointer<MainWindow>(this),token,entry,name,bytes,mime](const QVariant &mark){
         if(!g||token!=g->generation_||g->busy_)return;auto *self=g.data();
         self->performStructure([entry,name,bytes,mime](const QString &p){return BookStructure::addImage(p,entry,name,bytes,mime);},[self,mark](const BookStructure::Edit &e){
             self->pendingBookmark_=mark;self->pendingImage_={{"src",BookStructure::relativeUrl(e.target,e.resource)},{"alt",QFileInfo(e.resource).completeBaseName()}};
@@ -131,7 +132,7 @@ void MainWindow::applyPendingChapterActions(){
     if(pendingHeading_>=0){const int i=pendingHeading_;pendingHeading_=-1;page_->runJavaScript(QString("BookForge.jumpHeading(%1)").arg(i),world);}
     if(!pendingImage_.isEmpty()){
         const auto a=args({pendingBookmark_,pendingImage_});pendingImage_.clear();pendingBookmark_.clear();
-        page_->runJavaScript("((a)=>{BookForge.restoreBookmark(a[0]);return BookForge.command('insertImage',a[1]);})("+a+")",world,[g=QPointer<MainWindow>(this)](const QVariant &v){if(g&&!v.toMap().value("ok").toBool())g->showError(v.toMap().value("error").toString());});
+        page_->runJavaScript("((a)=>{BookForge.restoreInsertionBookmark(a[0]);return BookForge.command('insertImage',a[1]);})("+a+")",world,[g=QPointer<MainWindow>(this)](const QVariant &v){if(g&&!v.toMap().value("ok").toBool())g->showError(v.toMap().value("error").toString());});
     }
 }
 void MainWindow::globalStyleEditor(){
@@ -179,6 +180,7 @@ void MainWindow::showElementMenu(const QPoint &position){
             auto *rows=menu.addMenu(self->tr("Строки и столбцы"));for(const auto &id:QStringList{"table:rowBefore","table:rowAfter","table:rowDelete","table:colBefore","table:colAfter","table:colDelete"})from(rows,id);
             auto *align=menu.addMenu(self->tr("Выравнивание ячеек"));for(const auto &id:QStringList{"table:alignLeft","table:alignCenter","table:alignRight","table:alignTop","table:alignMiddle","table:alignBottom"})from(align,id);
             auto *cells=menu.addMenu(self->tr("Ячейки"));for(const auto &id:QStringList{"table:mergeRight","table:mergeDown","table:split","table:cellColor","table:cellPadding","table:cellBorder"})from(cells,id);
+            menu.addAction(self->tr("Ширина таблицы…"),self,&MainWindow::editTableWidth);
             from(&menu,"table:joinPrevious");from(&menu,"table:joinNext");from(&menu,"table:delete");menu.addSeparator();
         }
         if(m.value("image").toBool()){
@@ -263,5 +265,21 @@ void MainWindow::formatSource(){
         g->sourceMapText_.clear();g->sourceLocations_.clear();g->rebuildSourceMap();
         for(const auto &location:g->sourceLocations_)if(location.path==target.value("path").toList()&&location.tag==target.value("tag").toString()){cursor.setPosition(location.start);break;}
         g->source_->setTextCursor(cursor);g->source_->centerCursor();g->sourceStatus_->setText(g->tr("XHTML отформатирован. Нажмите «Применить» для обновления книги."));
+    });
+}
+
+void MainWindow::editTableWidth(){
+    if(!ready_||busy_||sourceEditing_)return;const auto token=generation_;
+    page_->runJavaScript("BookForge.tableWidth()",world,[g=QPointer<MainWindow>(this),token](const QVariant &v){
+        if(!g||token!=g->generation_||g->busy_)return;auto *self=g.data();const auto map=v.toMap();if(map.isEmpty())return;
+        QDialog dlg(self);dlg.setWindowTitle(self->tr("Ширина таблицы"));auto *form=new QFormLayout(&dlg);
+        auto *unit=new QComboBox(&dlg);unit->addItem(self->tr("Процент от страницы"),"%");unit->addItem(self->tr("Пиксели"),"px");unit->addItem(self->tr("Относительно шрифта"),"em");unit->addItem(self->tr("Автоматически"),"auto");
+        auto *width=new QDoubleSpinBox(&dlg);width->setDecimals(1);width->setRange(0.1,4096);width->setValue(100);
+        auto update=[=]{const auto u=unit->currentData().toString();width->setEnabled(u!="auto");width->setMaximum(u=="%"?100:4096);width->setSuffix(u=="auto"?QString():" "+u);};QObject::connect(unit,&QComboBox::currentIndexChanged,&dlg,[=](int){update();});
+        const auto current=map.value("width").toString();const auto match=QRegularExpression(R"(^(\d+(?:\.\d+)?)(%|px|em)?$)").match(current);
+        if(match.hasMatch()){const auto u=match.captured(2).isEmpty()?QString("px"):match.captured(2);unit->setCurrentIndex(qMax(0,unit->findData(u)));width->setValue(match.captured(1).toDouble());}else unit->setCurrentIndex(3);update();
+        form->addRow(self->tr("Единицы"),unit);form->addRow(self->tr("Ширина"),width);
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dlg);form->addRow(buttons);QObject::connect(buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);QObject::connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+        if(dlg.exec()==QDialog::Accepted){const auto u=unit->currentData().toString();self->command("table:tableWidth",u=="auto"?u:QString::number(width->value(),'g',8)+u);}
     });
 }

@@ -291,7 +291,7 @@ void MainWindow::buildActions() {
         if(id=="table:insert"||id=="table:delete")return tableGeneral;
         if(id.startsWith("table:row"))return rowGroup;
         if(id.startsWith("table:col"))return columnGroup;
-        if(id=="table:cellColor"||id.startsWith("table:align"))return tableStyle;
+        if(id=="table:cellColor"||id=="table:tableWidth"||id.startsWith("table:align"))return tableStyle;
         if(id.startsWith("table:"))return cellGroup;
         return insertGroup;
     };
@@ -442,7 +442,7 @@ void MainWindow::buildActions() {
     auto *cellProperties = tableMenu->addMenu(tr("Свойства таблицы и ячейки"));
     numericStyle(cellProperties,"table:cellPadding",tr("Внутренний отступ ячейки (px)"),4,0,50,0,"%numeric");
     numericStyle(cellProperties,"table:cellBorder",tr("Толщина границы (px)"),1,0,10,0,"%numeric");
-    numericStyle(cellProperties,"table:tableWidth",tr("Ширина таблицы (%)"),100,10,100,0,"%numeric");
+    auto *tableWidth=cellProperties->addAction(tr("Ширина таблицы…"),this,&MainWindow::editTableWidth);actions_["table:tableWidth"]=tableWidth;tableActions_.append(tableWidth);put("table:tableWidth",tableWidth);
     add("table:joinPrevious", tr("Объед. ↑"), tr("Объединить с предыдущей таблицей"), tableBar_, tableMenu);
     add("table:joinNext", tr("Объед. ↓"), tr("Объединить со следующей таблицей"), tableBar_, tableMenu);
     add("table:delete", tr("Удалить таблицу"), tr("Удалить всю таблицу"), tableBar_, tableMenu);
@@ -828,6 +828,7 @@ void MainWindow::buildSourceDock() {
     controls->addWidget(editSource_);controls->addWidget(applySource_);controls->addWidget(cancelSource_);
     controls->addStretch();
     layout->addLayout(controls);
+    auto *sourceViewControls=new QHBoxLayout;sourceViewControls->addWidget(formatSource_);sourceViewControls->addWidget(fullSource_);sourceViewControls->addStretch();layout->addLayout(sourceViewControls);
     sourceStatus_=new QLabel(tr("Выберите текстовый ресурс."),panel);sourceStatus_->setWordWrap(true);
     sourceStatus_->setTextFormat(Qt::PlainText);
     layout->addWidget(sourceStatus_);

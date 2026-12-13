@@ -229,6 +229,9 @@ int main(int argc, char **argv) {
         require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].localName==='th'&&r.cells[0].localName==='td'&&r.cells[1].localName==='td')&&BookForge.state().selectedCells===3)JS").toBool(),"Header conversion did not preserve selected column");
         run(*page,"BookForge.command('table:makeData')");
         require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].localName==='td')&&BookForge.state().selectedCells===3)JS").toBool(),"TD conversion did not preserve selected column");
+        run(*page,"BookForge.command('table:tableWidth','75%')");
+        require(eval(*page,"document.getElementById('t').style.width==='75%'").toBool(),"Table width failed");
+        require(eval(*page,R"JS((()=>{const t=document.getElementById('t');return BookForge.selectCells(t.rows[0].cells[2],t.rows[2].cells[2])})())JS").toBool(),"Cannot restore column selection");
         run(*page,"BookForge.command('table:alignBottom')");
         require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].style.verticalAlign==='bottom'&&r.cells[0].style.verticalAlign!=='bottom'))JS").toBool(),"Vertical alignment spilled outside selection");
         run(*page,"BookForge.command('table:alignCenter')");

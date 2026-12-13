@@ -529,7 +529,11 @@
         if (action === "cellAlign") { cell.style.verticalAlign = value; return; }
         if (action === "cellPadding") { cell.style.padding = value + "px"; return; }
         if (action === "cellBorder") { cell.style.borderWidth = value + "px"; cell.style.borderStyle = value ? "solid" : "none"; return; }
-        if (action === "tableWidth") { table.style.width = value + "%"; return; }
+        if (action === "tableWidth") {
+            const width=typeof value==="number"?value+"%":String(value);
+            if(width!=="auto"&&!/^[0-9]+(?:\.[0-9]+)?(?:%|px|em)$/.test(width))throw new Error("Недопустимая ширина таблицы.");
+            table.removeAttribute("width");table.style.width=width;return;
+        }
         if (["header","makeHeader","makeData"].includes(action)) {
             const tag=action==="makeHeader"?"th":action==="makeData"?"td":cell.localName==="td"?"th":"td";
             placeCaret(convertCell(cell,tag));return;
@@ -1064,7 +1068,23 @@
         prepareContext,
         selectSourceTarget,
         sourceTarget,
+        tableWidth:()=>{const table=cellAtCaret()?.closest("table");return table?{width:table.style.width||table.getAttribute("width")||"auto"}:{};},
         bookmark,
+        insertionBookmark:()=>{
+            const r=cursorRange()||savedRange;if(!r)return {};
+            let e=r.endContainer.nodeType===Node.ELEMENT_NODE?r.endContainer:r.endContainer.parentElement;
+            if(e===body)return {path:[],tag:"body",offset:0};
+            const path=[];for(let n=e;n!==body;n=n.parentElement)path.unshift(Array.from(n.parentElement.children).indexOf(n));
+            const prefix=document.createRange();prefix.selectNodeContents(e);prefix.setEnd(r.endContainer,r.endOffset);
+            return {path,tag:e.localName,offset:prefix.toString().length};
+        },
+        restoreInsertionBookmark:mark=>{
+            let e=body;for(const index of mark?.path||[]){e=e.children[index];if(!e){placeCaret(body);return;}}
+            if(e.localName!==mark?.tag){placeCaret(body);return;}
+            const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n,left=mark.offset||0;
+            while((n=walker.nextNode())){if(left<=n.length){const r=document.createRange();r.setStart(n,left);r.collapse(true);selectRange(r);return;}left-=n.length;}
+            const r=document.createRange();r.selectNodeContents(e);r.collapse(false);selectRange(r);
+        },
         restoreBookmark,
         takeCopy: () => { const value=pendingCopy; pendingCopy=null; return value; },
         takeLink: () => { const value=pendingLink; pendingLink=""; return value; },

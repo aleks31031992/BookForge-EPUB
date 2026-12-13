@@ -67,6 +67,7 @@ void draw(QPainter &p,const QString &id,QColor ink) {
     else if(id=="table:header"){grid();p.fillRect(QRectF(4,6,16,5),ink);}
     else if(id=="table:makeHeader"||id=="table:makeData"){rect(2,5,20,14);text(id=="table:makeHeader"?"TH":"TD",10,true);}
     else if(id.startsWith("table:align")){rect(3,3,18,18);int y=id.endsWith("Top")?6:id.endsWith("Bottom")?14:10;int x=id.endsWith("Left")?6:id.endsWith("Right")?11:8;line(x,y,x+7,y);line(x,y+3,x+7,y+3);}
+    else if(id=="table:tableWidth"){rect(3,6,18,12);arrow(12,12,-7,0);arrow(12,12,7,0);}
     else if(id=="table:cellColor"){grid();p.fillRect(QRectF(4,13,7,5),QColor("#4ca3d8"));}
     else if(id=="table:delete"){grid();line(5,4,19,20);line(19,4,5,20);}
     else if(id=="source"){path({{8,7},{3,12},{8,17}});path({{16,7},{21,12},{16,17}});line(14,5,10,19);}

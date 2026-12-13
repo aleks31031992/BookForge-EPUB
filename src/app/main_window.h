@@ -64,6 +64,7 @@ private:
     void insertPicture();
     void globalStyleEditor();
     void editBorder();
+    void editTableWidth();
     void buildImageBar();
     void showElementMenu(const QPoint &position);
     void updateImageBar(const QVariantMap &image);
