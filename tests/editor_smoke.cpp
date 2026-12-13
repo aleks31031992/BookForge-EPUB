@@ -361,7 +361,8 @@ int main(int argc, char **argv) {
             auto *apply=window.findChild<QPushButton*>("applySource");
             require(web&&dock&&code&&edit&&apply,"Workspace source controls missing");
             auto *workspacePage=static_cast<BookPage*>(web->page());
-            waitFor([&]{return eval(*workspacePage,"typeof BookForge!=='undefined'").toBool()&&!code->isReadOnly();},"Workspace chapter not ready");
+            waitFor([&]{return web->isEnabled()&&eval(*workspacePage,"typeof BookForge!=='undefined'").toBool()&&!code->isReadOnly();},"Workspace chapter not ready");
+            QCoreApplication::processEvents();require(web->isEnabled()&&!code->document()->isModified(),"Syntax highlighting incorrectly entered source editing mode");
             auto *recent=window.findChild<QMenu*>("recentBooks");
             require(recent&&QSettings().value("files/recent").toStringList().contains(QFileInfo(source).canonicalFilePath()),"Recent book not recorded");
             auto *search=window.findChild<QAction*>("searchAction");auto *styles=window.findChild<QDockWidget*>("stylesDock");

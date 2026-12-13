@@ -924,6 +924,11 @@ void MainWindow::buildSourceDock() {
     sourceTimer_=new QTimer(this);sourceTimer_->setSingleShot(true);sourceTimer_->setInterval(750);
     connect(sourceTimer_,&QTimer::timeout,this,[this]{endSourceEdit(true,true);});
     connect(source_,&QPlainTextEdit::textChanged,this,[this]{
+        // QSyntaxHighlighter can trigger document notifications without editing
+        // a single character. Never enter pending-source mode for such changes.
+        const auto text=source_->toPlainText();
+        if(text==sourceObservedText_)return;
+        sourceObservedText_=text;
         if(busy_||!sourceWritable_)return;
         sourceEditing_=true;source_->document()->setModified(true);sourceDock_->setFeatures(QDockWidget::DockWidgetMovable|QDockWidget::DockWidgetFloatable);
         sourceStatus_->setText(tr("Проверка и обновление XHTML…"));sourceTimer_->start();refreshUi();
@@ -975,11 +980,12 @@ void MainWindow::buildSourceDock() {
 }
 
 void MainWindow::setSourceText(const QString &text) {
-    if(source_->toPlainText()==text)return;
+    if(source_->toPlainText()==text){sourceObservedText_=source_->toPlainText();return;}
     const auto old=source_->verticalScrollBar()->value();
     const auto previous=source_->textCursor();
     QSignalBlocker b(source_);
     source_->setPlainText(text);
+    sourceObservedText_=source_->toPlainText();
     QTextCursor cursor(source_->document());cursor.setPosition(qMin(previous.anchor(),int(text.size())));cursor.setPosition(qMin(previous.position(),int(text.size())),QTextCursor::KeepAnchor);source_->setTextCursor(cursor);
     sourceLocations_.clear();sourceMapText_.clear();lastSourceTarget_.clear();
     source_->document()->setModified(false);

@@ -208,6 +208,7 @@ private:
     bool darkPage_ = false;
     bool darkTheme_ = false;
     QString sourcePath_;
+    QString sourceObservedText_; // ignore formatting/highlighter-only document updates
     QString sourceType_;
     QString pendingFragment_;
     QList<QPair<QString,QString>> navigation_;
