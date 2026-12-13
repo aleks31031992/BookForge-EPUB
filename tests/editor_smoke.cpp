@@ -87,7 +87,7 @@ void fixture(const QString &path) {
         {"OPS/package.opf", R"(<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test</dc:title><dc:identifier id="id">test</dc:identifier><dc:language>ru</dc:language><dc:creator id="author">Original</dc:creator><meta refines="#author" property="role">aut</meta></metadata><manifest><item id="c1" href="text/chapter%201.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="text/chapter2.xhtml" media-type="application/xhtml+xml"/><item id="css" href="styles/style.css" media-type="text/css"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>)"},
         {"OPS/text/chapter 1.xhtml", R"(<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter</title><link rel="stylesheet" href="../styles/style.css"/><script>document.documentElement.setAttribute('data-executed','yes');</script></head><body><section epub:type="chapter"><p id="formula" class="formula">H2O and NAD+</p><p id="cross">A <em>bold</em> word 42</p><p id="anchor">A <a href="chapter2.xhtml#target">link</a>.</p><table id="t"><tbody><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></tbody></table><p id="last">End</p></section></body></html>)"},
-        {"OPS/text/chapter2.xhtml", R"(<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Untouched</title></head><body><p id="target">Second chapter</p><p><a href="chapter%201.xhtml#anchor">Back</a></p></body></html>)"},
+        {"OPS/text/chapter2.xhtml", R"(<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Untouched</title></head><body><p id="target">Second chapter</p><p><a href="chapter%201.xhtml#anchor">Back</a></p><div style="height: 3600px"></div><p id="undo-target">Undo viewport test</p><div style="height: 2000px"></div><p id="undo-second">Second undo location</p><div style="height: 1000px"></div></body></html>)"},
         {"OPS/styles/style.css", ".formula { color: rgb(10, 20, 30); }"}
     };
     // The temporary path created by Qt is ASCII on CI.
@@ -282,7 +282,40 @@ int main(int argc, char **argv) {
         require(EpubArchive::read(target, book.resources[1].archivePath) == untouched, "Untouched chapter changed");
         require(EpubArchive::read(target, entry) == edited, "Edited chapter did not round-trip");
         handler->setBook(target, EpubArchive::inspect(target));
+        // Regression: the first native typing edit after scrolling a long chapter
+        // used to remember a caret down the page but a scroll offset of zero.
         load(*page, book.resources[1].archivePath);
+        require(eval(*page,editor).toBool(),"Long chapter editor initialization failed");
+        require(eval(*page,R"JS((()=>{
+            globalThis.typeAtLocation=(id,offset,value)=>{
+                const el=document.getElementById(id),n=el.firstChild;
+                BookForge.jumpTo(id);
+                getSelection().setBaseAndExtent(n,offset,n,offset);
+                document.dispatchEvent(new Event("selectionchange"));
+                window.scrollTo({top:window.scrollY+el.getBoundingClientRect().top-innerHeight/2,behavior:"instant"});
+                globalThis.editViewport=window.scrollY;
+                document.body.dispatchEvent(new InputEvent("beforeinput",{inputType:"insertText",data:value,bubbles:true,cancelable:true}));
+                n.insertData(offset,value);
+                getSelection().setBaseAndExtent(n,offset+value.length,n,offset+value.length);
+                document.body.dispatchEvent(new InputEvent("input",{inputType:"insertText",data:value,bubbles:true}));
+                return editViewport>1000;
+            };
+            return typeAtLocation("undo-target",4,"!");
+        })())JS").toBool(),"Could not prepare scrolled input");
+        require(eval(*page,R"JS((()=>{document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"z",ctrlKey:true,bubbles:true,cancelable:true}));return document.getElementById("undo-target").textContent==="Undo viewport test"})())JS").toBool(),"Ctrl+Z did not restore typed text");
+        QThread::msleep(100);QCoreApplication::processEvents();
+        require(eval(*page,R"JS(Math.abs(scrollY-editViewport)<4&&getSelection().anchorNode.parentElement.id==="undo-target"&&getSelection().anchorOffset===4)JS").toBool(),"Ctrl+Z jumped away from the edited text");
+        require(eval(*page,R"JS((()=>{document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"y",ctrlKey:true,bubbles:true,cancelable:true}));return document.getElementById("undo-target").textContent==="Undo! viewport test"})())JS").toBool(),"Ctrl+Y did not restore typed text");
+        QThread::msleep(100);QCoreApplication::processEvents();
+        require(eval(*page,R"JS(Math.abs(scrollY-editViewport)<4&&getSelection().anchorNode.parentElement.id==="undo-target"&&getSelection().anchorOffset===5)JS").toBool(),"Ctrl+Y jumped away from the edited text");
+        require(eval(*page,"typeAtLocation('undo-second',6,'!')").toBool(),"Second scrolled edit failed");
+        run(*page,"BookForge.command('undo')");
+        QThread::msleep(100);QCoreApplication::processEvents();
+        require(eval(*page,R"JS(document.getElementById("undo-second").textContent==="Second undo location"&&Math.abs(scrollY-editViewport)<4&&getSelection().anchorNode.parentElement.id==="undo-second"&&getSelection().anchorOffset===6)JS").toBool(),"Toolbar undo did not stay at second edit");
+        run(*page,"BookForge.command('redo')");
+        QThread::msleep(100);QCoreApplication::processEvents();
+        require(eval(*page,R"JS(document.getElementById("undo-second").textContent==="Second! undo location"&&Math.abs(scrollY-editViewport)<4&&getSelection().anchorNode.parentElement.id==="undo-second"&&getSelection().anchorOffset===7)JS").toBool(),"Toolbar redo did not stay at second edit");
+        require(EpubArchive::read(target,book.resources[1].archivePath)==untouched,"Undo viewport test unexpectedly edited the archive");
         load(*page, entry);
         require(eval(*page, "document.querySelector('#formula sub').textContent").toString() == "2", "Saved edit did not render");
         // Failed validation must not overwrite the already saved file.

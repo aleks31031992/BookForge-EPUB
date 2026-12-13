@@ -90,10 +90,10 @@
         return [nodePath(r.startContainer), r.startOffset, nodePath(r.endContainer), r.endOffset];
     }
     function restoreBookmark(mark) {
-        if (!mark || !mark[0] || !mark[2]) { placeCaret(body); return; }
+        if (!mark || !mark[0] || !mark[2]) { placeCaret(body); return false; }
         const find = path => path.reduce((n, i) => n && n.childNodes[i], body);
         const a = find(mark[0]), b = find(mark[2]);
-        if (!a || !b) { placeCaret(body); return; }
+        if (!a || !b) { placeCaret(body); return false; }
         const bound = n => n.nodeType === Node.TEXT_NODE ? n.length : n.childNodes.length;
         const range = document.createRange();
         range.setStart(a, Math.min(mark[1], bound(a)));
@@ -101,10 +101,38 @@
         window.getSelection().removeAllRanges();
         window.getSelection().addRange(range);
         savedRange = range.cloneRange();
+        return true;
+    }
+    // A history state includes the caret and the viewport. Capture these together
+    // immediately before every edit (not just when a body snapshot is created).
+    function caretRect() {
+        const r = cursorRange() || savedRange;
+        if (!r || !body.contains(r.commonAncestorContainer)) return null;
+        const point = r.cloneRange();
+        point.collapse(true);
+        const rect = point.getBoundingClientRect();
+        return rect.height > 0 ? rect : null;
+    }
+    function rememberViewport(entry) {
+        entry.mark = bookmark();
+        entry.x = window.scrollX;
+        entry.y = window.scrollY;
+        const rect = caretRect();
+        entry.caretY = rect && rect.top >= 0 && rect.top < window.innerHeight ? rect.top : null;
     }
     function snapshot() {
-        return { xml: serializer.serializeToString(body), mark: bookmark(), scroll: window.scrollY };
+        const entry = {xml:serializer.serializeToString(body)};
+        rememberViewport(entry);
+        return entry;
     }
+    function sameBookmark(a,b) {
+        return JSON.stringify(a) === JSON.stringify(b);
+    }
+    let restoreGeneration=0, lastInputMark=null;
+    function cancelViewportRestore() { ++restoreGeneration; }
+    // A delayed layout/focus adjustment must not override the next user gesture.
+    for(const event of ["pointerdown","keydown","wheel","touchstart","beforeinput"])
+        document.addEventListener(event,cancelViewportRestore,{capture:true,passive:true});
     // Unified undo for native typing and DOM-based table editing. Bound memory and coalesce typing.
     let history = [snapshot()], index = 0, lastType = 0, timer = 0, revision = 0;
     let baseline = history[0].xml;
@@ -113,8 +141,7 @@
         timer = 0;
         const next = snapshot();
         if (next.xml === history[index].xml) {
-            history[index].mark = next.mark;
-            history[index].scroll = next.scroll;
+            rememberViewport(history[index]);
             return;
         }
         if (typing && lastType && Date.now() - lastType < 750 && index === history.length - 1 && index > 0) {
@@ -132,7 +159,7 @@
             --index;
         }
     }
-    function flush() { checkpoint(false); lastType = 0; }
+    function flush() { checkpoint(false); lastType = 0; lastInputMark=null; }
     function applyHistory(entry) {
         const parsed = new DOMParser().parseFromString(entry.xml, "application/xml");
         const other = parsed.documentElement;
@@ -145,8 +172,21 @@
         body.replaceChildren(...Array.from(other.childNodes, n => document.importNode(n, true)));
         savedRange = null;
         body.focus({ preventScroll: true });
-        restoreBookmark(entry.mark);
-        window.scrollTo(0, entry.scroll);
+        const restored=restoreBookmark(entry.mark);
+        const generation=++restoreGeneration;
+        const {x,y:storedY,caretY}=entry;
+        function restoreViewport() {
+            if(generation!==restoreGeneration)return;
+            // Keep the restored caret at the same vertical screen position when
+            // document layout has changed, otherwise restore the saved offset.
+            const rect=restored&&caretY!==null?caretRect():null;
+            const y=rect?window.scrollY+rect.top-caretY:storedY;
+            window.scrollTo({left:x,top:y,behavior:"instant"});
+        }
+        restoreViewport();
+        // Chromium can adjust the viewport once more after replacing the body or
+        // after the Qt view regains focus. Correct that after layout as well.
+        requestAnimationFrame(()=>{restoreViewport();requestAnimationFrame(restoreViewport);});
     }
     function undo(delta) {
         flush();
@@ -159,20 +199,27 @@
             applyHistory(history[index]);
         }
     }
+    function prepareNativeMutation() {
+        // A click or cursor move between quick edits starts a new undo group.
+        const mark=bookmark();
+        if(timer && lastInputMark && !sameBookmark(mark,lastInputMark))flush();
+        if(!timer){
+            if(lastType && !sameBookmark(mark,history[index].mark))lastType=0;
+            rememberViewport(history[index]);
+        }
+    }
+    let composing = false;
     body.addEventListener("beforeinput", e => {
         if (e.inputType === "historyUndo" || e.inputType === "historyRedo") {
             e.preventDefault();
-            undo(e.inputType === "historyUndo" ? -1 : 1);
-        } else if (!timer && !(lastType && Date.now() - lastType < 750)) {
-            // Keep the pre-edit caret in the previous history entry.
-            history[index].mark = bookmark();
-        }
+            if(!composing)undo(e.inputType === "historyUndo" ? -1 : 1);
+        } else if(!composing)prepareNativeMutation();
     });
-    let composing = false;
-    body.addEventListener("compositionstart", () => { composing = true; });
+    body.addEventListener("compositionstart", () => { flush(); composing = true; });
     body.addEventListener("compositionend", () => { composing = false; checkpoint(true); });
     body.addEventListener("input", () => {
         if (!composing) {
+            lastInputMark=bookmark();
             clearTimeout(timer);
             timer = setTimeout(() => checkpoint(true), 200);
         }
@@ -182,7 +229,7 @@
         const k = e.key.toLowerCase();
         if (k === "z" || k === "y") {
             e.preventDefault();
-            undo(k === "y" || e.shiftKey ? 1 : -1);
+            if(!composing)undo(k === "y" || e.shiftKey ? 1 : -1);
         }
     });
     // Links are resolved here, but native code decides whether an EPUB target is safe
@@ -214,6 +261,7 @@
         suppressLinkClick = false;
     }, true);
     function jumpTo(fragment) {
+        cancelViewportRestore();
         clearCellSelection(); selectedRule=null; selectedImage=null;
         if (!fragment) { window.scrollTo(0, 0); return true; }
         const el = document.getElementById(fragment) ||
@@ -227,7 +275,7 @@
     body.addEventListener("paste", e => {
         e.preventDefault();
         const text=e.clipboardData.getData("text/plain");
-        if(!cellSelection){document.execCommand("insertText",false,text);return;}
+        if(!cellSelection){cancelViewportRestore();flush();document.execCommand("insertText",false,text);flush();return;}
         const {table,top,bottom,left,right,cells,start}=cellSelection;
         const rows=text.replace(/\r\n/g,"\n").split("\n").map(r=>r.split("\t"));
         const scalar=rows.length===1&&rows[0].length===1;
@@ -903,6 +951,7 @@
         walk(body);flush();return out;
     }
     function selectSearch(index,offset,length,expected) {
+        cancelViewportRestore();
         const g=searchableSegments()[index];
         if(!g||offset<0||length<0||offset+length>g.text.length||g.text.slice(offset,offset+length)!==expected)return false;
         const at=(n,end)=>{
@@ -934,6 +983,7 @@
         return {path,tag:e.localName};
     }
     function selectSourceTarget(target){
+        cancelViewportRestore();
         if(!target||!Array.isArray(target.path))return false;
         let e=body;for(const index of target.path){e=e.children[index];if(!e)return false;}
         if(e.localName!==target.tag)return false;
@@ -987,8 +1037,9 @@
     function command(name, value) {
         try {
             if (composing) throw new Error("Завершите ввод текста.");
-            restoreSelection();
+            cancelViewportRestore();
             if (name === "undo" || name === "redo") { undo(name === "undo" ? -1 : 1); return {ok:true}; }
+            restoreSelection();
             flush();
             if (cellSelection && selectedCellsCommand(name,value)) { /* selection-specific formatting */ }
             else if (name === "insertHorizontalRule") {
@@ -1088,7 +1139,7 @@
         setDark: on => { darkPreview=Boolean(on); updateEditorStyle(); return true; },
         jumpTo,
         outline: () => headings().map((h,index)=>({index,level:Number(h.localName[1]),text:h.textContent.trim()})),
-        jumpHeading: index => { clearCellSelection();selectedRule=null;const h=headings()[index]; if(!h) return false; h.scrollIntoView({block:"center"});placeCaret(h);return true; },
+        jumpHeading: index => { cancelViewportRestore();clearCellSelection();selectedRule=null;const h=headings()[index]; if(!h) return false; h.scrollIntoView({block:"center"});placeCaret(h);return true; },
         replaceText,
         selectSearch,
         splitLocation,
