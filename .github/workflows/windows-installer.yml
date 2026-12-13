@@ -49,6 +49,10 @@ jobs:
           -DVCPKG_TARGET_TRIPLET=x64-windows
           "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
 
+      - name: Test validator diagnostics
+        shell: pwsh
+        run: python tests/epub_validate_test.py
+
       - name: Build release
         run: cmake --build build --config Release --parallel
 
