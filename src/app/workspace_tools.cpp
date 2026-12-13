@@ -96,8 +96,8 @@ void MainWindow::buildWorkspaceTools(QMenu *file,QMenu *edit,QMenu *view,QToolBa
     formatBar_->addAction(actions_["mergePrevious"]);formatBar_->addAction(actions_["mergeNext"]);
     auto *closeTabAction=view->addAction(tr("Закрыть текущую вкладку"),QKeySequence("Ctrl+W"),this,[this]{if(fileTabs_)closeTab(fileTabs_->currentIndex());});
     closeTabAction->setShortcutContext(Qt::WindowShortcut);
-    view->addAction(tr("Следующая вкладка"),QKeySequence("Ctrl+Tab"),this,[this]{if(fileTabs_&&fileTabs_->count()>1)fileTabs_->setCurrentIndex((fileTabs_->currentIndex()+1)%fileTabs_->count());});
-    view->addAction(tr("Предыдущая вкладка"),QKeySequence("Ctrl+Shift+Tab"),this,[this]{if(fileTabs_&&fileTabs_->count()>1)fileTabs_->setCurrentIndex((fileTabs_->currentIndex()+fileTabs_->count()-1)%fileTabs_->count());});
+    view->addAction(tr("Следующая вкладка"),QKeySequence("Ctrl+Tab"),this,[this]{if(!busy_&&!sourceEditing_&&fileTabs_&&fileTabs_->count()>1)fileTabs_->setCurrentIndex((fileTabs_->currentIndex()+1)%fileTabs_->count());});
+    view->addAction(tr("Предыдущая вкладка"),QKeySequence("Ctrl+Shift+Tab"),this,[this]{if(!busy_&&!sourceEditing_&&fileTabs_&&fileTabs_->count()>1)fileTabs_->setCurrentIndex((fileTabs_->currentIndex()+fileTabs_->count()-1)%fileTabs_->count());});
     autoNavigation_=bookMenu->addAction(tr("Автоматические навигационные блоки под заголовками"));autoNavigation_->setCheckable(true);
     navigationTimer_=new QTimer(this);navigationTimer_->setSingleShot(true);navigationTimer_->setInterval(1200);
     connect(navigationTimer_,&QTimer::timeout,this,&MainWindow::refreshNavigationLive);
@@ -159,7 +159,7 @@ void MainWindow::buildWorkspaceTools(QMenu *file,QMenu *edit,QMenu *view,QToolBa
     auto *btns=new QHBoxLayout;
     auto make=[&](const QString &name,const QString &id,int op){auto *b=new QPushButton(name,panel);b->setObjectName(id);btns->addWidget(b);connect(b,&QPushButton::clicked,this,[this,op]{runSearch(op);});return b;};
     make(tr("Найти все"),"findAll",0);make(tr("←"),"findPrevious",-1)->setToolTip(tr("Предыдущее совпадение"));make(tr("→"),"findNext",1)->setToolTip(tr("Следующее совпадение"));make(tr("Заменить"),"replaceOne",2);make(tr("Заменить все"),"replaceAll",3);layout->addLayout(btns);
-    searchStatus_=new QLabel(tr("Поддерживаются группы $1, \\1, ${name}, \\n и \\t в замене."),panel);searchStatus_->setWordWrap(true);searchStatus_->setTextFormat(Qt::PlainText);layout->addWidget(searchStatus_);
+    searchStatus_=new QLabel(tr("Поддерживаются группы $1, \\1, ${name}, \\n и \\t в замене."),panel);searchStatus_->setObjectName("searchStatus");searchStatus_->setWordWrap(true);searchStatus_->setTextFormat(Qt::PlainText);layout->addWidget(searchStatus_);
     searchResults_=new QListWidget(panel);searchResults_->setObjectName("searchResults");searchResults_->setAlternatingRowColors(true);searchResults_->setMinimumHeight(70);layout->addWidget(searchResults_,1);
     auto *close=new QPushButton(tr("Закрыть"),panel);layout->addWidget(close,0,Qt::AlignRight);connect(close,&QPushButton::clicked,searchDialog_,&QDialog::hide);searchDialog_->hide();
     searchAction_=edit->addAction(tr("Найти…"),QKeySequence::Find,this,[this]{showSearch(false);});
@@ -318,9 +318,9 @@ void MainWindow::resetSearch(){
 }
 void MainWindow::showSearch(bool replace){
     if(!session_||busy_)return;
-    const bool fromCode=sourceEditing_||source_->hasFocus()||(!ready_&&!sourcePath_.isEmpty());
+    const bool fromCode=sourceEditing_||(sourceDock_->isVisible()&&source_->hasFocus())||(!ready_&&!sourcePath_.isEmpty());
     if(fromCode){const auto selected=source_->textCursor().selectedText();if(!selected.isEmpty())searchPattern_->setText(selected);}
-    else if(ready_){const auto oldPattern=searchPattern_->text();page_->runJavaScript("BookForge.selectedText()",world,[g=QPointer<MainWindow>(this),oldPattern](const QVariant &v){if(g&&g->searchPattern_->text()==oldPattern&&!v.toString().isEmpty())g->searchPattern_->setText(v.toString());});}
+    else if(ready_){const auto selected=page_->selectedText();if(!selected.isEmpty())searchPattern_->setText(selected);}
     searchDialog_->show();searchDialog_->raise();searchDialog_->activateWindow();searchTabs_->setCurrentIndex(replace?1:0);
     if(fromCode)searchMode_->setCurrentIndex(1);
     else searchMode_->setCurrentIndex(0);
@@ -414,8 +414,9 @@ void MainWindow::applySearchSelection(){
     }else{
         if(!ready_||h.entry!=active_)return;hasPendingSearch_=false;
         const auto &m=h.match;const auto args=QJsonDocument(QJsonArray{m.segment,m.offset,m.length,m.matched}).toJson(QJsonDocument::Compact);
+        view_->setFocus(Qt::OtherFocusReason);
         const auto token=generation_;page_->runJavaScript("BookForge.selectSearch(..."+QString::fromUtf8(args)+")",world,[guard=QPointer<MainWindow>(this),token](const QVariant &v){
-            if(!guard||guard->generation_!=token)return;if(!v.toBool())guard->searchStatus_->setText(guard->tr("Результат устарел. Повторите поиск."));else guard->view_->setFocus();
+            if(!guard||guard->generation_!=token)return;if(!v.toBool())guard->searchStatus_->setText(guard->tr("Результат устарел. Повторите поиск."));
         });
     }
 }

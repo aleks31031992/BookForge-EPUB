@@ -9,6 +9,7 @@
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 #include <QMap>
+#include <QCryptographicHash>
 #include <stdexcept>
 #include <functional>
 #include <algorithm>
@@ -304,7 +305,7 @@ QHash<QString,QByteArray> navigation(const EpubBook &book,const std::function<QB
     auto uniqueAnchor=[](QDomElement root,const QString &stem){auto used=ids(root);auto id=stem;int i=2;while(used.contains(id))id=stem+"-"+QString::number(i++);return id;};
     for(const auto &path:order){auto &d=docs[path];auto b=body(d);
         int n=0;for(auto e:elements(b)){const auto tag=e.localName();if(!QRegularExpression("^h[1-6]$").match(tag).hasMatch()||e.text().simplified().isEmpty())continue;
-            ++n;QString id=e.attribute("id");if(id.isEmpty()){id=uniqueAnchor(d.documentElement(),"bf-heading-"+QString::number(n));e.setAttribute("id",id);changed.insert(path);}
+            ++n;QString id=e.attribute("id");if(id.isEmpty()){id=uniqueAnchor(d.documentElement(),"bf-heading-"+QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(),QCryptographicHash::Sha1).toHex().left(10))+"-"+QString::number(n));e.setAttribute("id",id);changed.insert(path);}
             const int level=tag[1].digitValue();while(!stack.isEmpty()&&headings[stack.last()].level>=level)stack.removeLast();
             const int parent=stack.isEmpty()?-1:stack.last();const int index=headings.size();
             headings.append({path,id,e.text().simplified(),level,parent,e,{}});if(parent>=0)headings[parent].children.append(index);stack.append(index);

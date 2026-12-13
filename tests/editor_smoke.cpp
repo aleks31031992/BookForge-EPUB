@@ -21,6 +21,7 @@
 #include <QCheckBox>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLabel>
 #include <QMenu>
 #include <QSettings>
 #include <QElapsedTimer>
@@ -368,8 +369,12 @@ int main(int argc, char **argv) {
             auto *regex=window.findChild<QCheckBox*>("searchRegex");auto *results=window.findChild<QListWidget*>("searchResults");
             auto *findAll=window.findChild<QPushButton*>("findAll");auto *findNext=window.findChild<QPushButton*>("findNext");
             require(search&&styles&&pattern&&scope&&regex&&results&&findAll&&findNext,"Workspace tools missing");
-            search->trigger();pattern->setText("bold\\s+word\\s+\\d+");regex->setChecked(true);findNext->click();
-            waitFor([&]{return results->count()==1&&eval(*workspacePage,"getSelection().toString()").toString()=="bold word 42";},"Visual workspace regex search failed");
+            window.activateWindow();web->setFocus();search->trigger();
+            auto *mode=window.findChild<QComboBox*>("searchMode");require(mode,"Search mode missing");
+            mode->setCurrentIndex(0);pattern->setText("bold\\s+word\\s+\\d+");regex->setChecked(true);findNext->click();
+            try{waitFor([&]{return results->count()==1;},"Visual workspace regex results missing");waitFor([&]{return eval(*workspacePage,"getSelection().toString()").toString()=="bold word 42";},"Visual workspace regex selection missing");}
+            catch(...){std::fprintf(stderr,"Search diagnostics: pattern=%s mode=%d results=%d, selection=%s\n",qPrintable(pattern->text()),mode->currentIndex(),results->count(),qPrintable(eval(*workspacePage,"getSelection().toString()").toString()));if(auto *status=window.findChild<QLabel*>("searchStatus"))std::fprintf(stderr,"Search status: %s\n",qPrintable(status->text()));std::fflush(stderr);throw;}
+
             scope->setCurrentIndex(1);pattern->setText("Second chapter");findAll->click();
             waitFor([&]{return results->count()==1;},"All-book search failed");
             scope->setCurrentIndex(0);
@@ -380,7 +385,7 @@ int main(int argc, char **argv) {
             require(eval(*workspacePage,"BookForge.jumpTo('cross')").toBool(),"Workspace selection for source sync failed");
             waitFor([&]{return code->textCursor().selectedText().contains("id=\"cross\"");},"Visual selection did not highlight source element");
             waitFor([&]{return !code->isReadOnly();},"Source editor not enabled");
-            auto *mode=window.findChild<QComboBox*>("searchMode");auto *replacement=window.findChild<QLineEdit*>("searchReplacement");
+            auto *replacement=window.findChild<QLineEdit*>("searchReplacement");
             auto *replaceOne=window.findChild<QPushButton*>("replaceOne");
             mode->setCurrentIndex(1);pattern->setText("NAD\\+");replacement->setText("NAD edited");findNext->click();
             waitFor([&]{return code->textCursor().selectedText()=="NAD+";},"Source regex selection failed");
