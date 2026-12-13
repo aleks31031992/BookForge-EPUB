@@ -16,7 +16,9 @@ void fail(const char *message) { throw std::runtime_error(message); }
 QDomDocument parse(const QByteArray &bytes) {
     if(bytes.isEmpty() || bytes.size()>16*1024*1024) fail("XML is empty or exceeds 16 MiB");
     QDomDocument doc;
-    auto result=doc.setContent(bytes,QDomDocument::ParseOption::UseNamespaceProcessing|QDomDocument::ParseOption::PreserveSpacingOnlyNodes);
+    QDomDocument::ParseOptions options(QDomDocument::ParseOption::UseNamespaceProcessing);
+    options.setFlag(QDomDocument::ParseOption::PreserveSpacingOnlyNodes);
+    auto result=doc.setContent(bytes,options);
     if(!result) throw std::runtime_error(result.errorMessage.toStdString());
     return doc;
 }
@@ -280,7 +282,7 @@ void validateMetadataChange(const QByteArray &original,const QByteArray &edited)
 QString decodeText(const QByteArray &data){
     if(data.size()>16*1024*1024)fail("Text exceeds 16 MiB");
     const auto enc=QStringConverter::encodingForData(data).value_or(QStringConverter::Utf8);
-    QStringDecoder decoder(enc);auto text=decoder.decode(data);
+    QStringDecoder decoder(enc);QString text=decoder.decode(data);
     if(decoder.hasError()||text.contains(QChar(0)))fail("Unsupported text encoding");
     text.replace("\r\n","\n");text.replace('\r','\n');
     return text;
