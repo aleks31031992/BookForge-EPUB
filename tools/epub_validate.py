@@ -16,7 +16,7 @@ def local_name(tag):
 def css_url(value):
     start = value.lower().find("url(")
     if start < 0: return None
-    token = value[start + 4:].strip().lstrip(""'")
+    token = value[start + 4:].strip().lstrip()
     return token.split(""", 1)[0].split("'", 1)[0].split(")", 1)[0].strip()
     return match.group(1) if match else None
 
@@ -54,7 +54,7 @@ def internal(path):
                         if local_name(child.tag) == "ul":
     start = value.lower().find("url(")
     if start < 0: return None
-    token = value[start + 4:].strip().lstrip(""'")
+    token = value[start + 4:].strip().lstrip()
     return token.split(""", 1)[0].split("'", 1)[0].split(")", 1)[0].strip()
                             start = search_from + (match.start() if match else 0)
                             out.append(diag("error", "BF022", name, line_of(text, "<p", start), "ul is a direct child of p, which is invalid XHTML content model"))
