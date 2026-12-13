@@ -14,7 +14,10 @@ def local_name(tag):
     return tag.rsplit("}", 1)[-1]
 
 def css_url(value):
-    match = re.search(r"url\(\s*["']?([^"')]+)", value, re.I)
+    start = value.lower().find("url(")
+    if start < 0: return None
+    token = value[start + 4:].strip().lstrip(""'")
+    return token.split(""", 1)[0].split("'", 1)[0].split(")", 1)[0].strip()
     return match.group(1) if match else None
 
 def internal(path):
@@ -49,7 +52,10 @@ def internal(path):
                         continue
                     for child in list(parent):
                         if local_name(child.tag) == "ul":
-                            match = re.search(r"<p\b[^>]*>\s*<ul\b", text[search_from:], re.I)
+    start = value.lower().find("url(")
+    if start < 0: return None
+    token = value[start + 4:].strip().lstrip(""'")
+    return token.split(""", 1)[0].split("'", 1)[0].split(")", 1)[0].strip()
                             start = search_from + (match.start() if match else 0)
                             out.append(diag("error", "BF022", name, line_of(text, "<p", start), "ul is a direct child of p, which is invalid XHTML content model"))
                             search_from = max(start + 1, search_from)
