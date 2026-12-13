@@ -16,6 +16,7 @@
 #include "../epub/book_structure.h"
 
 class QAction;
+class QTimer;
 class QDialog;
 class QTabBar;
 class QMenu;
@@ -69,7 +70,7 @@ private:
     void showElementMenu(const QPoint &position);
     void updateImageBar(const QVariantMap &image);
     void performStructure(std::function<BookStructure::Edit(const QString &)> operation,
-                          std::function<void(const BookStructure::Edit &)> after={});
+                          std::function<void(const BookStructure::Edit &)> after={}, bool applyingStyle=false);
     void applyPendingChapterActions();
     void setBusy(bool value);
     void refreshUi();
@@ -83,6 +84,11 @@ private:
     void chooseColor(const QString &commandName, const QString &title);
     void insertTable();
     void createLink();
+    void refreshNavigationDrafts();
+    void refreshNavigationLive();
+    QAction *autoNavigation_=nullptr;
+    QTimer *navigationTimer_=nullptr;
+    QString navigationSignature_;
     void pollState();
     void showError(const QString &message);
     void buildSourceDock();
@@ -101,7 +107,7 @@ private:
     QCheckBox *syncPositions_ = nullptr;
     QPushButton *formatSource_ = nullptr,*fullSource_=nullptr;
     void beginSourceEdit();
-    void endSourceEdit(bool apply);
+    void endSourceEdit(bool apply,bool automatic=false);
     void showSettings();
     void applyTheme();
     void updateDarkPreview();
@@ -116,6 +122,13 @@ private:
     void validateBook();
     void refreshStyles();
     void applyStyle(const QString &path,const QString &before,const QString &after);
+    void updateTextStyles(const QVariantMap &info);
+    QComboBox *blockStyleClass_=nullptr,*inlineStyleClass_=nullptr;
+    QLabel *textStyleInfo_=nullptr;
+    QToolBar *textStyleBar_=nullptr;
+    QTimer *sourceTimer_=nullptr,*sourceSelectionTimer_=nullptr;
+    int sourceRestorePos_=-1,sourceRestoreAnchor_=-1,sourceRestoreScroll_=0;
+    bool sourceRestoreFocus_=false;
     QByteArray resourceBytes(const QString &entry) const;
     void showAbout();
     void checkUpdates(bool manual);

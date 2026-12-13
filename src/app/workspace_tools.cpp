@@ -3,6 +3,10 @@
 #include "../editor/book_page.h"
 
 #include <QAction>
+#include <QTimer>
+#include <QFile>
+#include <QFileDialog>
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -74,17 +78,55 @@ void MainWindow::buildWorkspaceTools(QMenu *file,QMenu *edit,QMenu *view,QToolBa
     validatorAction_=bookMenu->addAction(tr("Проверить EPUB…"),QKeySequence("F7"),this,&MainWindow::validateBook);validatorAction_->setObjectName("validatorAction");top->insertAction(settingsAction_,validatorAction_);addIconAction("validate",validatorAction_);
     metadataAction_->setObjectName("metadataAction");top->insertAction(settingsAction_,metadataAction_);addIconAction("metadata",metadataAction_);
     stylesDock_=new QDockWidget(tr("Стили CSS"),this);stylesDock_->setObjectName("stylesDock");
-    stylesPanel_=new StylePanel([this](const QString &path,const QString &before,const QString &after){applyStyle(path,before,after);},stylesDock_);
-    stylesDock_->setWidget(stylesPanel_);stylesDock_->setMinimumWidth(370);addDockWidget(Qt::RightDockWidgetArea,stylesDock_);tabifyDockWidget(sourceDock_,stylesDock_);stylesDock_->hide();
+    stylesPanel_=new StylePanel([this](const QString &path,const QString &before,const QString &after){applyStyle(path,before,after);},[this](const QString &path,const QString &selector,const QList<BookTools::CssProperty> &props,bool remove){
+        const auto entry=active_.isEmpty()?sourcePath_:active_;
+        performStructure([entry,path,selector,props,remove](const QString &p){return BookStructure::globalRule(p,entry,path,selector,props,remove);},
+            [this,selector](const BookStructure::Edit &e){stylesPanel_->selectFile(e.resource);stylesPanel_->selectRule(selector);},true);
+    },stylesDock_);
+    stylesDock_->setWidget(stylesPanel_);stylesDock_->setMinimumWidth(370);addDockWidget(Qt::RightDockWidgetArea,stylesDock_);stylesDock_->setFloating(true);stylesDock_->resize(560,720);stylesDock_->hide();
     stylesAction_=stylesDock_->toggleViewAction();stylesAction_->setText(tr("Редактор стилей CSS"));stylesAction_->setShortcut(QKeySequence("F5"));stylesAction_->setObjectName("stylesAction");
     bookMenu->addAction(stylesAction_);view->addAction(stylesAction_);top->insertAction(settingsAction_,stylesAction_);addIconAction("styles",stylesAction_);
 
     globalStylesAction_=bookMenu->addAction(tr("Общие стили всей книги…"),this,&MainWindow::globalStyleEditor);
     top->insertAction(settingsAction_,globalStylesAction_);addIconAction("globalStyles",globalStylesAction_);
-    auto *split=bookMenu->addAction(tr("Разделить XHTML в позиции курсора…"),QKeySequence("Ctrl+Shift+D"),this,&MainWindow::splitChapter);actions_["splitChapter"]=split;addIconAction("splitChapter",split);top->insertAction(settingsAction_,split);
+    auto *split=bookMenu->addAction(tr("Разделить XHTML в позиции курсора…"),QKeySequence("Ctrl+Shift+D"),this,&MainWindow::splitChapter);actions_["splitChapter"]=split;addIconAction("splitChapter",split);formatBar_->addAction(split);
     actions_["mergePrevious"]=bookMenu->addAction(tr("Объединить с предыдущим XHTML…"),this,[this]{mergeChapter(true);});
     actions_["mergeNext"]=bookMenu->addAction(tr("Объединить со следующим XHTML…"),this,[this]{mergeChapter(false);});
+    formatBar_->addAction(actions_["mergePrevious"]);formatBar_->addAction(actions_["mergeNext"]);
+    auto *closeTabAction=view->addAction(tr("Закрыть текущую вкладку"),QKeySequence("Ctrl+W"),this,[this]{if(fileTabs_)closeTab(fileTabs_->currentIndex());});
+    closeTabAction->setShortcutContext(Qt::WindowShortcut);
+    view->addAction(tr("Следующая вкладка"),QKeySequence("Ctrl+Tab"),this,[this]{if(fileTabs_&&fileTabs_->count()>1)fileTabs_->setCurrentIndex((fileTabs_->currentIndex()+1)%fileTabs_->count());});
+    view->addAction(tr("Предыдущая вкладка"),QKeySequence("Ctrl+Shift+Tab"),this,[this]{if(fileTabs_&&fileTabs_->count()>1)fileTabs_->setCurrentIndex((fileTabs_->currentIndex()+fileTabs_->count()-1)%fileTabs_->count());});
+    autoNavigation_=bookMenu->addAction(tr("Автоматические навигационные блоки под заголовками"));autoNavigation_->setCheckable(true);
+    navigationTimer_=new QTimer(this);navigationTimer_->setSingleShot(true);navigationTimer_->setInterval(1200);
+    connect(navigationTimer_,&QTimer::timeout,this,&MainWindow::refreshNavigationLive);
+    connect(autoNavigation_,&QAction::toggled,this,[this](bool enabled){
+        if(!session_||busy_||sourceEditing_)return;
+        navigationSignature_=enabled?QString():QString("disable");
+        capture([this](bool ok){if(ok){refreshNavigationDrafts();if(ready_)pollState();}});
+    });
+    auto *scripts=menuBar()->addMenu(tr("Скрипты"));auto *repair=scripts->addAction(tr("Соединить разрывы выделенных абзацев…"),this,[this]{
+        if(!ready_||busy_||sourceEditing_)return;
+        if(QMessageBox::question(this,tr("Исправление разрывов"),tr("Соединить соседние выделенные абзацы, если первый не оканчивается знаком конца предложения, а следующий начинается со строчной буквы? Проверьте результат; отмена Ctrl+Z."))==QMessageBox::Yes)command("repairParagraphs");
+    });actions_["repairParagraphs"]=repair;
+    auto *runLocal=scripts->addAction(tr("Выполнить локальный JavaScript…"),this,[this]{
+        if(!ready_||busy_||sourceEditing_)return;
+        auto path=QFileDialog::getOpenFileName(this,tr("Выберите доверенный скрипт"),{},tr("JavaScript (*.js)"));if(path.isEmpty())return;
+        QFile f(path);if(f.size()>1024*1024||!f.open(QIODevice::ReadOnly)){showError(tr("Не удалось прочитать скрипт."));return;}
+        if(QMessageBox::question(this,tr("Запуск скрипта"),tr("Скрипт получит доступ к XHTML текущей главы. Запускайте только доверенные скрипты. Продолжить?"))!=QMessageBox::Yes)return;
+        const auto a=QJsonDocument(QJsonArray{QString::fromUtf8(f.readAll())}).toJson(QJsonDocument::Compact);
+        page_->runJavaScript("BookForge.runScript(..."+QString::fromUtf8(a)+")",world,[g=QPointer<MainWindow>(this)](const QVariant &v){if(g){const auto m=v.toMap();if(!m.value("ok").toBool())g->showError(m.value("error").toString());g->pollState();}});
+    });actions_["runLocalScript"]=runLocal;
     auto *picture=bookMenu->addAction(tr("Вставить изображение…"),this,&MainWindow::insertPicture);actions_["insertPicture"]=picture;addIconAction("image",picture);formatBar_->addAction(picture);
+    textStyleBar_=new QToolBar(tr("Свойства текста"),this);textStyleBar_->setObjectName("textStyleBar");textStyleBar_->setMovable(false);addToolBarBreak();addToolBar(textStyleBar_);
+    textStyleInfo_=new QLabel(textStyleBar_);textStyleBar_->addWidget(textStyleInfo_);
+    auto classBox=[this](const QString &label){textStyleBar_->addWidget(new QLabel(label,textStyleBar_));auto *box=new QComboBox(textStyleBar_);box->setEditable(true);box->setMinimumWidth(125);box->setMaximumWidth(220);textStyleBar_->addWidget(box);return box;};
+    blockStyleClass_=classBox(tr("Абзац:"));inlineStyleClass_=classBox(tr("Текст:"));
+    auto button=[this](const QString &label,const QString &cmd,QComboBox *box){auto *b=new QPushButton(label,textStyleBar_);textStyleBar_->addWidget(b);connect(b,&QPushButton::clicked,this,[this,cmd,box]{command(cmd,box->currentText());});};
+    button(tr("Стиль абзаца"),"blockClass",blockStyleClass_);button(tr("Стиль текста"),"inlineClass",inlineStyleClass_);
+    auto *clearBlock=new QPushButton(tr("Сброс абзаца"),textStyleBar_);textStyleBar_->addWidget(clearBlock);connect(clearBlock,&QPushButton::clicked,this,[this]{command("blockClass",QString());});
+    auto *clearInline=new QPushButton(tr("Сброс текста"),textStyleBar_);textStyleBar_->addWidget(clearInline);connect(clearInline,&QPushButton::clicked,this,[this]{command("inlineClass",QString());});
+    textStyleBar_->hide();
     searchDialog_=new QDialog(this,Qt::Tool);searchDialog_->setWindowTitle(tr("Поиск и замена"));searchDialog_->setObjectName("searchDialog");searchDialog_->resize(700,395);
     auto *panel=searchDialog_;auto *layout=new QVBoxLayout(panel);layout->setContentsMargins(8,6,8,6);
     searchTabs_=new QTabBar(panel);searchTabs_->addTab(tr("Найти"));searchTabs_->addTab(tr("Заменить"));searchTabs_->addTab(tr("Вся книга"));layout->addWidget(searchTabs_);
@@ -192,7 +234,20 @@ void MainWindow::refreshStyles(){
         try{files.insert(r.archivePath,BookTools::decodeText(resourceBytes(r.archivePath)));}catch(...){/* unreadable CSS is accessible only after repair */}
     }
     stylesPanel_->setFiles(files);
+    QStringList classes;const QRegularExpression classRx(R"(\.([\p{L}_][\p{L}\p{N}_-]*))");
+    for(const auto &css:files)try{for(const auto &rule:BookTools::cssRules(css)){auto matches=classRx.globalMatch(rule.selector);while(matches.hasNext())classes.append(matches.next().captured(1));}}catch(...){}
+    classes.removeDuplicates();classes.sort(Qt::CaseInsensitive);
+    for(auto *box:{blockStyleClass_,inlineStyleClass_})if(box){QSignalBlocker blocker(box);const auto current=box->currentText();box->clear();box->addItem(QString());box->addItems(classes);box->setCurrentText(current);}
     if(family_){const QRegularExpression fontFace(R"(@font-face\s*\{[^}]*?font-family\s*:\s*([^;{}]+))",QRegularExpression::CaseInsensitiveOption);for(const auto &css:files){auto it=fontFace.globalMatch(css);while(it.hasNext()){auto name=it.next().captured(1).trimmed();name.remove('"');name.remove('\'');if(!name.isEmpty()&&family_->findText(name)<0)family_->addItem(name);}}}
+}
+void MainWindow::updateTextStyles(const QVariantMap &info){
+    if(!textStyleBar_)return;
+    textStyleBar_->setVisible(!info.value("tag").toString().isEmpty());
+    textStyleInfo_->setText(info.value("tag").toString().toUpper());textStyleInfo_->setToolTip(tr("CSS абзаца: %1\nCSS текста: %2").arg(info.value("blockStyle").toString(),info.value("inlineStyle").toString()));
+    for(auto pair:{qMakePair(blockStyleClass_,QString("blockClass")),qMakePair(inlineStyleClass_,QString("inlineClass"))}){
+        auto *box=pair.first;if(box->hasFocus()||box->lineEdit()->hasFocus()||box->view()->isVisible())continue;
+        QSignalBlocker b(box);box->setCurrentText(info.value(pair.second).toString());
+    }
 }
 void MainWindow::applyStyle(const QString &path,const QString &before,const QString &after){
     if(!session_||busy_||sourceEditing_||rendererLost_)return;
@@ -247,9 +302,12 @@ void MainWindow::resetSearch(){
 }
 void MainWindow::showSearch(bool replace){
     if(!session_||busy_)return;
+    const bool fromCode=sourceEditing_||source_->hasFocus()||(!ready_&&!sourcePath_.isEmpty());
+    if(fromCode){const auto selected=source_->textCursor().selectedText();if(!selected.isEmpty())searchPattern_->setText(selected);}
+    else if(ready_){const auto oldPattern=searchPattern_->text();page_->runJavaScript("BookForge.selectedText()",world,[g=QPointer<MainWindow>(this),oldPattern](const QVariant &v){if(g&&g->searchPattern_->text()==oldPattern&&!v.toString().isEmpty())g->searchPattern_->setText(v.toString());});}
     searchDialog_->show();searchDialog_->raise();searchDialog_->activateWindow();searchTabs_->setCurrentIndex(replace?1:0);
-    if(sourceEditing_||source_->hasFocus()||(!ready_&&!sourcePath_.isEmpty()))searchMode_->setCurrentIndex(1);
-    else if(view_->hasFocus())searchMode_->setCurrentIndex(0);
+    if(fromCode)searchMode_->setCurrentIndex(1);
+    else searchMode_->setCurrentIndex(0);
     if(sourceEditing_)searchScope_->setCurrentIndex(0);
     (replace&&!searchPattern_->text().isEmpty()?searchReplacement_:searchPattern_)->setFocus();
 }

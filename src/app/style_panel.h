@@ -4,6 +4,7 @@
 #include <functional>
 #include "../epub/book_tools.h"
 class QComboBox;
+class QCheckBox;
 class QLineEdit;
 class QTableWidget;
 class QLabel;
@@ -11,7 +12,9 @@ class QPushButton;
 class StylePanel final : public QWidget {
 public:
     using Apply=std::function<void(const QString &,const QString &,const QString &)>;
-    explicit StylePanel(Apply apply,QWidget *parent=nullptr);
+    using ApplyGlobal=std::function<void(const QString &,const QString &,const QList<BookTools::CssProperty>&,bool)>;
+    explicit StylePanel(Apply apply,ApplyGlobal global,QWidget *parent=nullptr);
+    void selectRule(const QString &selector);
     void selectFile(const QString &path);
     void setFiles(const QMap<QString,QString>& files);
     bool pending() const {return dirty_;}
@@ -26,6 +29,8 @@ private:
     void applyRule(bool remove=false);
     void preview();
     Apply apply_;
+    ApplyGlobal global_;
+    QCheckBox *wholeBook_;
     QMap<QString,QString> files_;
     QList<BookTools::CssRule> rules_;
     QString path_,css_;

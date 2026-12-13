@@ -17,6 +17,7 @@
             outline: 1px dashed #9998;
             min-width: 2em;
         }
+        body[contenteditable="true"] th { background-color: #e0e7ef; }
         body[contenteditable="true"] img { max-width: 100%; }
     `;
     let darkPreview = false, selectionStyle = "";
@@ -29,6 +30,7 @@
             html { background: #20242c !important; color-scheme: dark; }
             body { background-color: #20242c !important; color: #e5e7eb !important; }
             body a { color: #94bfff !important; }
+            body[contenteditable="true"] th { background-color: #384452; }
             body hr { border-color: #727e90 !important; }
         ` : "") + selectionStyle;
     }
@@ -213,7 +215,10 @@
         if (e.inputType === "historyUndo" || e.inputType === "historyRedo") {
             e.preventDefault();
             if(!composing)undo(e.inputType === "historyUndo" ? -1 : 1);
-        } else if(!composing)prepareNativeMutation();
+        } else if(!composing){
+            prepareNativeMutation();
+            if((e.inputType==="deleteContentBackward"||e.inputType==="deleteContentForward")&&joinAtCaret(e.inputType==="deleteContentBackward"))e.preventDefault();
+        }
     });
     body.addEventListener("compositionstart", () => { flush(); composing = true; });
     body.addEventListener("compositionend", () => { composing = false; checkpoint(true); });
@@ -362,7 +367,7 @@
     }
     // Cell selections are a separate logical rectangle, never a native text Range
     // spanning intervening rows. The visual highlight lives only in the editor stylesheet.
-    let cellSelection = null, dragCell = null, pendingCopy = null;
+    let cellSelection = null, dragCell = null, pendingCopy = null, pointerSelecting=false, dragX=0, dragY=0;
     function selectorFor(node) {
         const parts = [];
         for (let n = node; n && n !== body; n = n.parentElement)
@@ -407,7 +412,7 @@
     }
     document.addEventListener("mousedown", e => {
         if (e.button !== 0) return;
-        selectedRule = null; suppressLinkClick = false;
+        selectedRule = null; suppressLinkClick = false; pointerSelecting=true; dragX=e.clientX;dragY=e.clientY;
         const cell = e.target.closest && e.target.closest("td,th");
         if (e.shiftKey && cellSelection && cell && cell.closest("table") === cellSelection.table) {
             try { if(selectCells(cellSelection.start,cell)) { e.preventDefault(); return; } } catch (_) {}
@@ -423,6 +428,7 @@
         const cell = e.target.closest && e.target.closest("td,th");
         if (!cell || cell.closest("table") !== dragCell.closest("table")) return;
         if (cell !== dragCell || cellSelection) {
+            if(e.isTrusted&&!cellSelection&&Math.hypot(e.clientX-dragX,e.clientY-dragY)<5)return;
             try {
                 if (selectCells(dragCell,cell)) { suppressLinkClick=true; e.preventDefault(); }
             } catch (_) { /* malformed table: keep normal text selection */ }
@@ -433,7 +439,7 @@
             e.preventDefault();
             placeCaret(cellSelection.start);
         }
-        dragCell = null;
+        dragCell = null;pointerSelecting=false;
     }, true);
     function selectedText() {
         const {table,top,bottom,left,right}=cellSelection, m=gridFor(table), seen=new Set();
@@ -729,7 +735,7 @@
         }
     }
 
-    const blockTags="p,h1,h2,h3,h4,h5,h6,pre,li,blockquote";
+    const blockTags="p,h1,h2,h3,h4,h5,h6,pre,li,blockquote,figcaption,caption";
     function selectedBlocks() {
         const r=cursorRange()||savedRange;if(!r)return [];
         if(r.collapsed){
@@ -801,14 +807,19 @@
     function removeListPrefix(block){
         const walker=document.createTreeWalker(block,NodeFilter.SHOW_TEXT);const nodes=[];
         let n,text="";while((n=walker.nextNode())){nodes.push(n);text+=n.data;if(text.length>120)break;}
-        const m=text.match(/^[\s\u00a0]*(?:(?:\(?[0-9]{1,4}[.)])|[•●○▪■◦‣◆◇►▶▸–—-])[\s\u00a0]+/u);
+        const m=text.match(/^[\s\u00a0\u200b\ufeff]*(?:(?:\(?[0-9]{1,4}[.)])|[•●○▪■◦‣◆◇►▶▸‐‑‒–—―−﹣－\-])(?:[\s\u00a0\u200b\ufeff]+|(?=[\p{L}]))/u);
         if(!m)return;
         let left=m[0].length;for(const t of nodes){const count=Math.min(left,t.length);t.deleteData(0,count);left-=count;if(!left)break;}
     }
     function makeList(ordered,marker=null){
         const name=ordered?"insertOrderedList":"insertUnorderedList";
         const blocks=selectedBlocks(),was=document.queryCommandState(name);
-        if(!was){for(const b of blocks)if(!b.closest(ordered?"ol":"ul"))removeListPrefix(b);rememberSelection();}
+        if(!was||marker!==null){
+            const r=cursorRange(), multi=r&&!r.collapsed;
+            for(const b of blocks)removeListPrefix(b);
+            if(multi&&blocks.length){const x=document.createRange();x.setStart(blocks[0],0);x.setEnd(blocks.at(-1),blocks.at(-1).childNodes.length);selectRange(x);}
+            else rememberSelection();
+        }
         if(!was||marker===null){
             if(!document.execCommand(name,false,null))throw new Error("Невозможно создать список.");
         }
@@ -839,8 +850,10 @@
             if(a===b)throw new Error("Выделите текст.");
             r.setStart(n,a);r.setEnd(n,b);
         }
-        const parts=selectedTextParts(r);let capital=true;
+        const parts=selectedTextParts(r);let capital=true,previousBlock=null;
         for(const p of parts){
+            const block=p.n.parentElement.closest(blockTags+",td,th,div")||body;
+            if(block!==previousBlock){capital=true;previousBlock=block;}
             let changed="";
             for(const ch of p.text){
                 if(mode==="upper")changed+=ch.toUpperCase();
@@ -854,18 +867,85 @@
         }
         if(parts.length){const out=document.createRange();out.setStart(parts[0].n,parts[0].start);out.setEnd(parts.at(-1).n,parts.at(-1).end);selectRange(out);}
     }
+    function joinBlocks(first,second){
+        if(!first||!second||first.parentNode!==second.parentNode)return false;
+        if(!/^(p|h[1-6])$/.test(first.localName)||!/^(p|h[1-6])$/.test(second.localName))return false;
+        if(second.id){const anchor=$("span");anchor.id=second.id;first.appendChild(anchor);}
+        for(const n of Array.from(second.querySelectorAll("span,font,a"))){
+            for(const prop of ["font","font-family","font-size","font-weight","font-style","line-height","text-transform","letter-spacing"])n.style?.removeProperty(prop);
+            if(!n.getAttribute("style"))n.removeAttribute("style");
+            n.removeAttribute("class");if(n.localName==="font")unwrap(n);
+        }
+        if(first.lastChild?.localName==="br")first.lastChild.remove();
+        const offset=first.childNodes.length;
+        while(second.firstChild)first.appendChild(second.firstChild);
+        second.remove();
+        const r=document.createRange();r.setStart(first,offset);r.collapse(true);selectRange(r);
+        return true;
+    }
+    function joinAtCaret(back){
+        const r=cursorRange();if(!r?.collapsed)return false;
+        const b=elementAtCaret()?.closest("p,h1,h2,h3,h4,h5,h6");if(!b)return false;
+        const q=document.createRange();q.selectNodeContents(b);
+        if(back)q.setEnd(r.startContainer,r.startOffset);else q.setStart(r.endContainer,r.endOffset);
+        if(q.toString()||q.cloneContents().querySelector("img,svg,table,hr"))return false;
+        const first=back?b.previousElementSibling:b,second=back?b:b.nextElementSibling;
+        if(!first||!second||!/^p$/.test(second.localName)||!/^(p|h[1-6])$/.test(first.localName))return false;
+        for(let n=first.nextSibling;n&&n!==second;n=n.nextSibling)if(n.nodeType!==Node.TEXT_NODE||n.data.trim())return false;
+        flush();rememberViewport(history[index]);const result=joinBlocks(first,second);if(result)flush();return result;
+    }
+    function repairParagraphs(){
+        const blocks=selectedBlocks();let count=0,first=blocks[0];
+        for(const next of blocks.slice(1)){
+            if(first?.localName==="p"&&next.localName==="p"&&first.nextElementSibling===next
+               &&/[\p{L}\p{N},]$/u.test(first.textContent.trim())&&/^\p{Ll}/u.test(next.textContent.trim())){
+                if(!/\s$/.test(first.textContent))first.appendChild(document.createTextNode(" "));
+                if(joinBlocks(first,next)){++count;continue;}
+            }
+            first=next;
+        }
+        return count;
+    }
+    function wordRange(){
+        const r=cursorRange()||savedRange;if(!r||!r.collapsed)return r;
+        const a=elementAtCaret()?.closest("a");if(a){const q=document.createRange();q.selectNodeContents(a);return q;}
+        const n=r.startContainer;if(n.nodeType!==Node.TEXT_NODE)return r;
+        let l=r.startOffset,h=l;while(l>0&&/[\p{L}\p{N}]/u.test(n.data[l-1]))--l;while(h<n.length&&/[\p{L}\p{N}]/u.test(n.data[h]))++h;
+        const q=document.createRange();q.setStart(n,l);q.setEnd(n,h);return q;
+    }
+    function applyTextProperty(prop,value){
+        const r=wordRange();if(!r||r.collapsed){const b=selectedBlocks()[0];if(!b)throw new Error("Выделите текст.");b.style.setProperty(prop,value,"important");return;}
+        const parts=selectedTextParts(r),spans=[];
+        for(const p of parts){const q=document.createRange();q.setStart(p.n,p.start);q.setEnd(p.n,p.end);
+            const span=$("span");span.style.setProperty(prop,value,"important");q.surroundContents(span);spans.push(span);}
+        if(spans.length){const q=document.createRange();q.setStartBefore(spans[0]);q.setEndAfter(spans.at(-1));selectRange(q);}
+    }
+    function styleInfo(){
+        const e=elementAtCaret(),b=e?.closest(blockTags+",td,th"),i=e?.closest("span,a,font");
+        return {tag:b?.localName||"",blockClass:b?.getAttribute("class")||"",inlineClass:i?.getAttribute("class")||"",
+            blockStyle:b?.getAttribute("style")||"",inlineStyle:i?.getAttribute("style")||""};
+    }
+    function styleClass(inline,value){
+        value=String(value||"").trim();
+        if(!inline){for(const b of selectedBlocks()){if(value)b.setAttribute("class",value);else b.removeAttribute("class");b.removeAttribute("style");}return;}
+        const r=wordRange();if(!r)return;
+        if(!value){const e=elementAtCaret()?.closest("span,a,font");if(e){e.removeAttribute("class");e.removeAttribute("style");e.removeAttribute("data-bf-style");}return;}
+        for(const p of selectedTextParts(r)){const q=document.createRange();q.setStart(p.n,p.start);q.setEnd(p.n,p.end);const span=$("span");span.setAttribute("class",value);span.setAttribute("data-bf-style","1");q.surroundContents(span);}
+    }
+    function compactNamespaces(root){
+        const NS="http://www.w3.org/2000/xmlns/";
+        function visit(e,scope){
+            const next=new Map(scope);
+            for(const a of Array.from(e.attributes)){if(a.namespaceURI!==NS)continue;const key=a.localName==="xmlns"?"":a.localName;
+                if((next.get(key)||"")===a.value)e.removeAttributeNS(NS,a.localName);else next.set(key,a.value);}
+            for(const c of Array.from(e.children))visit(c,next);
+        }visit(root,new Map([["xml","http://www.w3.org/XML/1998/namespace"]]));
+    }
     function cssFontSize(value){
         if(!/^(?:[0-9]+(?:[.,][0-9]+)?)(?:pt|px|em|rem|%)$/.test(value))throw new Error("Введите размер: 12pt, 16px, 1.2em или 120%.");
         value=value.replace(",",".");
         if(!CSS.supports("font-size",value)||parseFloat(value)<=0||parseFloat(value)>500)throw new Error("Недопустимый размер шрифта.");
-        const r=cursorRange()||savedRange;
-        if(!r||r.collapsed){const b=selectedBlocks()[0];if(!b)throw new Error("Выделите текст.");b.style.fontSize=value;return;}
-        const parts=selectedTextParts(r);const spans=[];
-        for(const p of parts){
-            const local=document.createRange();local.setStart(p.n,p.start);local.setEnd(p.n,p.end);
-            const span=$("span");span.style.fontSize=value;local.surroundContents(span);spans.push(span);
-        }
-        if(spans.length){const out=document.createRange();out.setStartBefore(spans[0]);out.setEndAfter(spans.at(-1));selectRange(out);}
+        applyTextProperty("font-size",value);
     }
     function currentImage(){
         if(selectedImage&&body.contains(selectedImage))return selectedImage;
@@ -990,7 +1070,7 @@
         clearCellSelection();selectedImage=e.localName==="img"?e:null;selectedRule=e.localName==="hr"?e:null;
         const range=document.createRange();
         if(e!==body&&["img","hr","svg","table"].includes(e.localName))range.selectNode(e);else range.selectNodeContents(e);
-        selectRange(range);e.scrollIntoView({block:"center",behavior:"instant"});return true;
+        if(target.select===false)range.collapse(true);selectRange(range);e.scrollIntoView({block:"center",behavior:"instant"});return true;
     }
     let contextElement=null;
     function prepareContext(x,y){
@@ -1030,6 +1110,38 @@
         if(!value||/^\s*(?:javascript|data):/i.test(value))throw new Error("Недопустимый адрес ссылки.");
         e.setAttribute("href",String(value));
     }
+    function insertLink(value){
+        const r=cursorRange()||savedRange;if(!r)throw new Error("Установите курсор.");
+        const href=String(value.href||"");if(!href||/^\s*(javascript|data):/i.test(href))throw new Error("Недопустимый адрес.");
+        const existing=elementAtCaret()?.closest("a[href]");
+        if(r.collapsed&&existing){existing.setAttribute("href",href);if(value.text)existing.textContent=value.text;return;}
+        if(!r.collapsed&&!value.text){if(!document.execCommand("createLink",false,href))throw new Error("Не удалось создать ссылку.");return;}
+        const a=$("a");a.setAttribute("href",href);a.textContent=String(value.text||href);r.deleteContents();r.insertNode(a);r.selectNodeContents(a);selectRange(r);
+    }
+    function ensureTarget(value){
+        let e=body;for(const i of value.path){e=e.children[i];if(!e)throw new Error("Цель ссылки изменилась.");}
+        if(e.localName!==value.tag||document.getElementById(value.id))throw new Error("Цель ссылки изменилась.");
+        e.id=value.id;
+    }
+    function installNavigation(text){
+        const other=new DOMParser().parseFromString(text,"application/xhtml+xml"),ob=other.body||other.getElementsByTagNameNS(XHTML,"body")[0];
+        if(!ob)return false;
+        const current=headings(),next=Array.from(ob.querySelectorAll("h1,h2,h3,h4,h5,h6")).filter(h=>h.textContent.trim()||h.querySelector("img"));
+        if(current.length!==next.length||current.some((h,i)=>h.localName!==next[i].localName||h.textContent!==next[i].textContent))return false;
+        flush();const mark=bookmark(),x=window.scrollX,y=window.scrollY;
+        for(const e of Array.from(body.querySelectorAll('[data-bf-navigation="1"]')))e.remove();
+        for(let i=0;i<current.length;i++){
+            const h=current[i],n=next[i];if(n.id)h.id=n.id;
+            const block=n.nextElementSibling;if(block?.getAttribute("data-bf-navigation")==="1")h.after(document.importNode(block,true));
+        }
+        const root=Array.from(ob.children).find(e=>e.getAttribute("data-bf-navigation")==="1"&&e.id);
+        if(root)body.insertBefore(document.importNode(root,true),body.firstChild);
+        const navs=Array.from(body.querySelectorAll("nav")),otherNavs=Array.from(ob.querySelectorAll("nav"));
+        if(navs.length===otherNavs.length)navs.forEach((n,i)=>{if(otherNavs[i].id)n.id=otherNavs[i].id;});
+        // The live selection tracks DOM insertions/removals. Restore scroll, but do not
+        // select another element or create a separate automatic-navigation undo step.
+        rememberSelection();history[index]=snapshot();++revision;window.scrollTo(x,y);return true;
+    }
     const native = new Set(["bold","italic","underline","strikeThrough","subscript","superscript",
         "justifyLeft","justifyCenter","justifyRight","justifyFull","insertOrderedList","insertUnorderedList",
         "indent","outdent","removeFormat","formatBlock","fontName","fontSize","foreColor","hiliteColor",
@@ -1060,7 +1172,13 @@
             else if(name==="listMarker")makeList(false,String(value));
             else if(name==="textCase")textCase(String(value));
             else if(name==="fontSizeCss")cssFontSize(String(value));
+            else if(name==="fontName")applyTextProperty("font-family",String(value));
+            else if(name==="blockClass")styleClass(false,value);
+            else if(name==="inlineClass")styleClass(true,value);
+            else if(name==="repairParagraphs"){const count=repairParagraphs();flush();return {ok:true,count};}
             else if(name==="insertImage")insertImage(value);
+            else if(name==="insertLink")insertLink(value);
+            else if(name==="ensureTarget")ensureTarget(value);
             else if(name==="imageProperties")imageEdit(value);
             else if(name==="contextProperties")contextProperties(value);
             else if(name==="contextDelete")contextDelete();
@@ -1107,6 +1225,7 @@
             const doc=new DOMParser().parseFromString(String(text),"application/xhtml+xml");
             const root=doc.getElementsByTagNameNS(XHTML,"body")[0];
             if(!root||doc.documentElement.localName!=="html"||doc.querySelector("parsererror"))throw new Error("Некорректный XHTML.");
+            compactNamespaces(doc.documentElement);
             formatStructuralWhitespace(root);
             return {ok:true,xml:'<?xml version="1.0" encoding="UTF-8"?>\n'+serializer.serializeToString(doc)};
         }catch(error){return {ok:false,error:String(error.message||error)};}
@@ -1127,12 +1246,17 @@
         }
         restoreAttr("contenteditable", originalEditable);
         restoreAttr("spellcheck", originalSpell);
+        compactNamespaces(cloned.documentElement);
         formatStructuralWhitespace(clonedBody);
         return {ok:true, changed:true, xml:'<?xml version="1.0" encoding="UTF-8"?>\n' +
             serializer.serializeToString(cloned)};
     }
     globalThis.BookForge = {
         command,
+        selectedText:()=>String(window.getSelection()||""),
+        installNavigation,
+        runScript:source=>{try{restoreSelection();flush();new Function("document","BookForge",String(source))(document,globalThis.BookForge);flush();return {ok:true};}catch(e){flush();return {ok:false,error:String(e.message||e)};}},
+
         capture: exportDocument,
         formatSource,
         accept: () => { flush(); baseline = history[index].xml; },
@@ -1173,7 +1297,10 @@
             link: pendingLink,
             rule: Boolean(ruleAtCaret()),
             image:imageProperties(),
-            sourceTarget:sourceTarget(),
+            sourceTarget:pointerSelecting?{}:sourceTarget(),
+            styleInfo:styleInfo(),
+            navigationSignature:JSON.stringify(headings().map(h=>[h.localName,h.id,h.textContent.trim()])),
+            pointerSelecting,
             fontFamily:getComputedStyle(elementAtCaret()||body).fontFamily,
             fontSize:getComputedStyle(elementAtCaret()||body).fontSize,
             selectedCells: cellSelection ? cellSelection.cells.size : 0,

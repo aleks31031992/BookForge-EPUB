@@ -2,6 +2,7 @@
 #include "style_panel.h"
 #include "../editor/book_page.h"
 #include <QTabBar>
+#include <QApplication>
 #include <QTreeWidget>
 #include <QSignalBlocker>
 #include <QFile>
@@ -71,8 +72,8 @@ void MainWindow::updateResourceTabs(){
     for(int i=fileTabs_->count()-1;i>=0;--i){bool found=false;for(const auto &r:book_.resources)if(r.archivePath==fileTabs_->tabData(i).toString()){found=true;break;}if(!found)fileTabs_->removeTab(i);}
     fileTabs_->setVisible(fileTabs_->count()>0);
 }
-void MainWindow::performStructure(std::function<BookStructure::Edit(const QString &)> operation,std::function<void(const BookStructure::Edit &)> after){
-    if(!session_||busy_||sourceEditing_||rendererLost_||(stylesPanel_&&!stylesPanel_->confirmDiscard()))return;
+void MainWindow::performStructure(std::function<BookStructure::Edit(const QString &)> operation,std::function<void(const BookStructure::Edit &)> after,bool applyingStyle){
+    if(!session_||busy_||sourceEditing_||rendererLost_||(!applyingStyle&&stylesPanel_&&!stylesPanel_->confirmDiscard()))return;
     capture([this,operation=std::move(operation),after=std::move(after)](bool ok){
         if(!ok)return;setBusy(true);
         try{
@@ -141,7 +142,7 @@ void MainWindow::applyPendingChapterActions(){
 }
 void MainWindow::globalStyleEditor(){
     const auto entry=active_.isEmpty()?sourcePath_:active_;
-    performStructure([entry](const QString &p){return BookStructure::globalStyles(p,entry);},[this](const BookStructure::Edit &e){stylesDock_->show();stylesDock_->raise();stylesPanel_->selectFile(e.resource);});
+    performStructure([entry](const QString &p){return BookStructure::globalStyles(p,entry);},[this](const BookStructure::Edit &e){stylesDock_->setFloating(true);stylesDock_->resize(560,720);stylesDock_->show();stylesDock_->raise();stylesPanel_->selectFile(e.resource);});
 }
 void MainWindow::buildImageBar(){
     imageBar_=new QToolBar(tr("Свойства изображения"),this);imageBar_->setObjectName("imagePropertiesBar");imageBar_->setMovable(false);addToolBarBreak();addToolBar(imageBar_);
@@ -253,22 +254,23 @@ void MainWindow::highlightSourceTarget(){
 }
 void MainWindow::syncVisualFromSource(){
     if(!syncPositions_||!syncPositions_->isChecked()||!source_->hasFocus()||!ready_||busy_||sourcePending_||sourceType_!="application/xhtml+xml"||(sourceEditing_&&source_->document()->isModified()))return;
-    const auto target=sourceElementAtCursor();if(target.isEmpty()||target==lastSourceTarget_)return;
+    if(QApplication::mouseButtons()&Qt::LeftButton)return;
+    auto target=sourceElementAtCursor();target["select"]=source_->textCursor().hasSelection();if(target.isEmpty()||target==lastSourceTarget_)return;
     lastSourceTarget_=target;visualSourceTarget_=target;
     page_->runJavaScript("BookForge.selectSourceTarget(..."+args({target})+")",world);
 }
 
 void MainWindow::formatSource(){
-    if(!sourceEditing_||busy_||!ready_||sourceType_!="application/xhtml+xml")return;
+    if(!sourceWritable_||busy_||!ready_||sourceType_!="application/xhtml+xml")return;
     const auto before=source_->toPlainText();const auto target=sourceElementAtCursor();const auto token=generation_;
     page_->runJavaScript("BookForge.formatSource(..."+args({before})+")",world,[g=QPointer<MainWindow>(this),token,before,target](const QVariant &v){
-        if(!g||token!=g->generation_||!g->sourceEditing_||g->source_->toPlainText()!=before)return;
+        if(!g||token!=g->generation_||g->source_->toPlainText()!=before)return;
         const auto result=v.toMap();if(!result.value("ok").toBool()){g->showError(result.value("error").toString());return;}
         const auto text=result.value("xml").toString();if(text==before)return;
         QTextCursor cursor(g->source_->document());cursor.beginEditBlock();cursor.select(QTextCursor::Document);cursor.insertText(text);cursor.endEditBlock();
         g->sourceMapText_.clear();g->sourceLocations_.clear();g->rebuildSourceMap();
         for(const auto &location:g->sourceLocations_)if(location.path==target.value("path").toList()&&location.tag==target.value("tag").toString()){cursor.setPosition(location.start);break;}
-        g->source_->setTextCursor(cursor);g->source_->centerCursor();g->sourceStatus_->setText(g->tr("XHTML отформатирован. Нажмите «Применить» для обновления книги."));
+        g->source_->setTextCursor(cursor);g->source_->centerCursor();g->sourceStatus_->setText(g->tr("XHTML отформатирован. Изменения применяются автоматически."));
     });
 }
 

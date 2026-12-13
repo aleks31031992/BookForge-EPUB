@@ -15,6 +15,8 @@
 #include <QCompleter>
 #include <QAbstractItemView>
 #include <QDialog>
+#include <QUuid>
+#include <QListWidget>
 #include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QFile>
@@ -165,13 +167,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
                     guard->stack_->setCurrentWidget(guard->placeholder_);
                 } else {
                     guard->stack_->setCurrentWidget(guard->view_);
-                    guard->view_->setFocus();
+                    if(!guard->sourceRestoreFocus_)guard->view_->setFocus();
                     guard->updateDarkPreview();
-                    guard->jumpToFragment();
+                    if(!guard->sourceRestoreFocus_)guard->jumpToFragment();
                     guard->refreshOutline();
                     guard->applyPendingChapterActions();
                 }
                 guard->setBusy(false);
+                if(guard->sourceRestoreFocus_){guard->sourceRestoreFocus_=false;guard->source_->setFocus();}
                 guard->applySearchSelection();
                 guard->pollState();
             });
@@ -455,6 +458,7 @@ void MainWindow::refreshUi() {
     if(recentMenu_)recentMenu_->setEnabled(!busy_&&!sourceEditing_);
     if(metadataAction_)metadataAction_->setEnabled(session_&&!busy_&&!sourceEditing_&&!rendererLost_);
     if(validatorAction_)validatorAction_->setEnabled(session_&&!busy_&&!sourceEditing_&&!rendererLost_);
+    if(autoNavigation_)autoNavigation_->setEnabled(session_&&!busy_&&!sourceEditing_&&!rendererLost_);
     if(stylesAction_)stylesAction_->setEnabled(session_&&!sourceEditing_&&!rendererLost_);
     if(stylesPanel_)stylesPanel_->setEnabled(session_&&!busy_&&!sourceEditing_&&!rendererLost_);
     if(searchAction_)searchAction_->setEnabled(session_&&!busy_&&!rendererLost_);
@@ -478,8 +482,10 @@ void MainWindow::refreshUi() {
         (sourceType_!="application/xhtml+xml" || !loading_));
     if(applySource_) applySource_->setEnabled(!busy_ && sourceEditing_);
     if(cancelSource_) cancelSource_->setEnabled(!busy_ && sourceEditing_);
-    if(formatSource_)formatSource_->setEnabled(!busy_&&sourceEditing_&&ready_&&sourceType_=="application/xhtml+xml");
-    if(source_) source_->setReadOnly(!sourceEditing_ || busy_);
+    if(formatSource_)formatSource_->setEnabled(!busy_&&sourceWritable_&&ready_&&sourceType_=="application/xhtml+xml");
+    if(source_) source_->setReadOnly(!sourceWritable_ || busy_ || sourcePending_);
+    if(cancelSource_)cancelSource_->setVisible(sourceEditing_);
+    if(textStyleBar_)textStyleBar_->setEnabled(!busy_&&ready_&&!sourceEditing_);
     setWindowModified(unsaved_ || currentDirty_ || rendererLost_ || (sourceEditing_ && source_->document()->isModified()));
     status_->setText(sourceEditing_ ? tr("Редактирование кода • %1").arg(sourcePath_) : active_.isEmpty() ? tr("Выберите главу XHTML") :
         busy_ ? tr("Обработка…") : rendererLost_ ? tr("Движок остановлен") :
@@ -513,6 +519,8 @@ void MainWindow::openBook(const QString &path) {
         rememberRecent(path);
         resetSearch();
         savePath_.clear(); book_ = book;
+        navigationSignature_.clear();if(navigationTimer_)navigationTimer_->stop();
+        if(autoNavigation_){bool enabled=false;for(const auto &r:book_.resources)if(r.editable())try{if(resourceBytes(r.archivePath).contains("data-bf-navigation")){enabled=true;break;}}catch(...){}QSignalBlocker b(autoNavigation_);autoNavigation_->setChecked(enabled);}
         handler_->setBook(snapshot_, book_);
         refreshStyles();
         {QSignalBlocker tabs(fileTabs_);while(fileTabs_->count())fileTabs_->removeTab(0);}
@@ -561,13 +569,16 @@ void MainWindow::chooseResource(QTreeWidgetItem *item) {
 
 void MainWindow::loadResource(QTreeWidgetItem *item) {
     ++generation_; pollPending_ = false; sourcePending_=false; sourceRevision_=-1; outlineRevision_=-1;
+    const auto previousSource=sourcePath_;
+    const auto nextData=item?item->data(0,ResourceRole):QVariant();
+    const bool sameResource=nextData.isValid()&&book_.resources.at(nextData.toInt()).archivePath==previousSource;
     sourcePath_.clear(); sourceType_.clear(); sourceWritable_=false; sourceEditing_=false;
     visualSourceTarget_.clear();lastSourceTarget_.clear();sourceLocations_.clear();sourceMapText_.clear();
-    setSourceText(QString());
+    if(!sameResource)setSourceText(QString());
     sourceStatus_->setText(tr("Выберите текстовый ресурс."));
     if(outline_) outline_->clear();
     currentItem_ = item;
-    updateImageBar({});
+    updateImageBar({});updateTextStyles({});
     ready_ = false; loading_ = false; currentDirty_ = false; active_.clear();
     stack_->setCurrentWidget(placeholder_);
     const auto data = item ? item->data(0, ResourceRole) : QVariant();
@@ -584,6 +595,10 @@ void MainWindow::loadResource(QTreeWidgetItem *item) {
     sourcePath_=resource.archivePath;sourceType_=resource.mediaType;sourceWritable_=resource.sourceEditable();
     highlighter_->setLanguage(sourceType_=="text/css");
     updateSourceFromDisk();
+    if(sourceRestorePos_>=0){
+        QTextCursor c(source_->document());c.setPosition(qMin(sourceRestoreAnchor_,int(source_->toPlainText().size())));c.setPosition(qMin(sourceRestorePos_,int(source_->toPlainText().size())),QTextCursor::KeepAnchor);source_->setTextCursor(c);
+        source_->verticalScrollBar()->setValue(sourceRestoreScroll_);sourceRestorePos_=sourceRestoreAnchor_=-1;
+    }
     if (!resource.editable()) {
         if(sourceWritable_) sourceDock_->show();
         placeholder_->setText(tr("Этот ресурс не является главой XHTML.\nТекстовые ресурсы доступны в панели кода (F4)."));
@@ -632,6 +647,7 @@ void MainWindow::capture(std::function<void(bool)> done) {
                 }
                 self->page_->runJavaScript("globalThis.BookForge.accept()", world);
             }
+            self->refreshNavigationDrafts();
             self->currentDirty_ = false;
             self->sourceRevision_ = -1;
             if(self->sourceDock_->isVisible())self->updateSourceFromDisk();
@@ -644,18 +660,18 @@ void MainWindow::saveBook(bool saveAs, std::function<void(bool)> done) {
     if (busy_ || sourceEditing_ || !session_ || rendererLost_) { if (done) done(false); return; }
     capture([this,saveAs,done = std::move(done)](bool ok) mutable {
         if (!ok) { if (done) done(false); return; }
-        QString target = savePath_;
-        if (saveAs || target.isEmpty()) {
-            const QFileInfo info(originalPath_);
-            target = QFileDialog::getSaveFileName(this, tr("Сохранить EPUB"),
-                target.isEmpty() ? info.dir().filePath(info.completeBaseName() + "-edited.epub") : target,
-                tr("Книги EPUB (*.epub)"));
-            if (target.isEmpty()) { if (done) done(false); return; }
-            if (!target.endsWith(".epub", Qt::CaseInsensitive)) target += ".epub";
-            if (QFileInfo::exists(target) && QMessageBox::question(this, tr("Подтвердите замену"),
-                tr("Заменить существующий файл?\n%1").arg(target)) != QMessageBox::Yes) {
-                if (done) done(false); return;
-            }
+        const QFileInfo info(savePath_.isEmpty()?originalPath_:savePath_);
+        QString stem=info.completeBaseName();int version=1;
+        const QRegularExpression versionRx(R"((?:[-_ ]v)([0-9]+)$)",QRegularExpression::CaseInsensitiveOption);
+        const auto previous=versionRx.match(stem);if(previous.hasMatch()){version=previous.captured(1).toInt()+1;stem.chop(previous.capturedLength());}
+        stem.remove(QRegularExpression(R"((?:[-_ ]edited)+$)",QRegularExpression::CaseInsensitiveOption));
+        QString target;
+        do{target=info.dir().filePath(stem+QString("-v%1.epub").arg(version++,3,10,QChar('0')));}while(QFileInfo::exists(target));
+        if(saveAs||savePath_.isEmpty()){
+            target=QFileDialog::getSaveFileName(this,tr("Сохранить версию EPUB"),target,tr("Книги EPUB (*.epub)"));
+            if(target.isEmpty()){if(done)done(false);return;}
+            if(!target.endsWith(".epub",Qt::CaseInsensitive))target+=".epub";
+            if(QFileInfo::exists(target)&&QMessageBox::question(this,tr("Подтвердите замену"),tr("Заменить существующий файл?\n%1").arg(target))!=QMessageBox::Yes){if(done)done(false);return;}
         }
         setBusy(true);
         try {
@@ -695,7 +711,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     event->ignore();
     if (busy_) return;
     if(sourceEditing_) {
-        QMessageBox::information(this,tr("Код"),tr("Завершите редактирование кода кнопкой «Применить» или «Отмена»."));
+        QMessageBox::information(this,tr("Код"),tr("Исправьте некорректный XHTML или отмените неприменённые изменения кода."));
         return;
     }
     confirmLeave([this] { closing_ = true; QTimer::singleShot(0, this, &QWidget::close); });
@@ -713,6 +729,7 @@ void MainWindow::command(const QString &name, const QVariant &value) {
             if (!guard || token != guard->generation_) return;
             const auto map = result.toMap();
             if (!map.value("ok").toBool()) guard->statusBar()->showMessage(errorText(map), 5000);
+            if(map.contains("count"))guard->statusBar()->showMessage(guard->tr("Соединено абзацев: %1").arg(map.value("count").toInt()),5000);
             guard->view_->setFocus();
             guard->pollState();
         });
@@ -742,14 +759,66 @@ void MainWindow::insertTable() {
 }
 
 void MainWindow::createLink() {
-    if (!ready_ || busy_ || sourceEditing_) return;
-    bool ok = false;
-    const auto href = QInputDialog::getText(this, tr("Ссылка"), tr("Адрес или относительный путь к главе:"), QLineEdit::Normal, {}, &ok).trimmed();
-    const QUrl url(href, QUrl::StrictMode);
-    if (ok && !href.isEmpty() && url.isValid() &&
-        (url.isRelative() || url.scheme() == "https" || url.scheme() == "http" || url.scheme() == "mailto"))
-        command("createLink", href);
-    else if (ok) showError(tr("Недопустимый адрес ссылки."));
+    if(!ready_||busy_||sourceEditing_)return;
+    capture([this](bool ok){
+        if(!ok)return;
+        struct Choice{QString path;BookStructure::Target target;};
+        QList<Choice> choices;QDialog dialog(this);dialog.setWindowTitle(tr("Вставить ссылку"));dialog.resize(720,560);
+        auto *layout=new QVBoxLayout(&dialog);auto *filter=new QLineEdit(&dialog);filter->setPlaceholderText(tr("Найти главу, таблицу, рисунок или якорь…"));layout->addWidget(filter);
+        auto *list=new QListWidget(&dialog);layout->addWidget(list,1);
+        for(const auto &r:book_.resources)if(r.editable()){
+            choices.append({r.archivePath,{}});list->addItem(tr("Файл • %1").arg(r.href));
+            try{for(const auto &t:BookStructure::linkTargets(resourceBytes(r.archivePath))){
+                choices.append({r.archivePath,t});auto *item=new QListWidgetItem(QString("%1 • %2 — %3").arg(t.tag.toUpper(),t.title,r.href),list);item->setToolTip(r.archivePath+" #"+t.id);
+            }}catch(...){}
+        }
+        connect(filter,&QLineEdit::textChanged,&dialog,[list](const QString &s){for(int i=0;i<list->count();++i)list->item(i)->setHidden(!list->item(i)->text().contains(s,Qt::CaseInsensitive));});
+        auto *form=new QFormLayout;auto *address=new QLineEdit(&dialog);address->setPlaceholderText(tr("Или введите URL / относительный путь"));auto *label=new QLineEdit(&dialog);label->setPlaceholderText(tr("Необязательно — использовать выделение"));form->addRow(tr("Адрес"),address);form->addRow(tr("Текст ссылки"),label);layout->addLayout(form);
+        connect(list,&QListWidget::currentRowChanged,&dialog,[&](int i){if(i>=0){const auto &c=choices[i];address->setText(BookStructure::relativeUrl(active_,c.path,c.target.id));}});
+        connect(address,&QLineEdit::textEdited,&dialog,[list]{list->clearSelection();list->setCurrentRow(-1);});
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);layout->addWidget(buttons);connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        if(dialog.exec()!=QDialog::Accepted)return;
+        auto href=address->text().trimmed();const int row=list->currentRow();QVariantMap ensure;
+        try{
+            if(row>=0){const auto c=choices[row];QString id=c.target.id;
+                if(!c.target.tag.isEmpty()&&id.isEmpty()){
+                    id="bf-link-"+QUuid::createUuid().toString(QUuid::WithoutBraces);
+                    if(c.path==active_)ensure={{"path",c.target.path},{"tag",c.target.tag},{"id",id}};
+                    else{const auto bytes=BookStructure::ensureAnchor(resourceBytes(c.path),c.target,id);EpubArchive::validateXhtml(bytes);drafts_[c.path]=bytes;handler_->setDraft(c.path,bytes);unsaved_=true;}
+                }
+                href=BookStructure::relativeUrl(active_,c.path,id);
+            }
+            const QUrl url(href,QUrl::StrictMode);if(href.isEmpty()||!url.isValid()||!(url.isRelative()||url.scheme()=="https"||url.scheme()=="http"||url.scheme()=="mailto"))throw std::runtime_error("Недопустимый адрес ссылки");
+            const QVariantMap link{{"href",href},{"text",label->text()}};
+            if(ensure.isEmpty())command("insertLink",link);
+            else{const auto a=QJsonDocument(QJsonArray::fromVariantList({ensure,link})).toJson(QJsonDocument::Compact);
+                page_->runJavaScript("((a)=>{const r=BookForge.command('ensureTarget',a[0]);return r.ok?BookForge.command('insertLink',a[1]):r;})("+QString::fromUtf8(a)+")",world,[g=QPointer<MainWindow>(this)](const QVariant &v){if(g&&!v.toMap().value("ok").toBool())g->showError(v.toMap().value("error").toString());});
+            }
+        }catch(const std::exception &e){showError(QString::fromUtf8(e.what()));}
+    });
+}
+
+void MainWindow::refreshNavigationDrafts(){
+    if(!autoNavigation_||!session_||(!autoNavigation_->isChecked()&&navigationSignature_!="disable"))return;
+    try{
+        const auto changes=BookStructure::navigation(book_,[this](const QString &p){return resourceBytes(p);},autoNavigation_->isChecked());
+        for(auto it=changes.cbegin();it!=changes.cend();++it){EpubArchive::validateXhtml(it.value());}
+        for(auto it=changes.cbegin();it!=changes.cend();++it){drafts_[it.key()]=it.value();handler_->setDraft(it.key(),it.value());unsaved_=true;}
+        if(ready_&&changes.contains(active_)){
+            const auto a=QJsonDocument(QJsonArray{QString::fromUtf8(changes.value(active_))}).toJson(QJsonDocument::Compact);
+            page_->runJavaScript("BookForge.installNavigation(..."+QString::fromUtf8(a)+")",world);
+        }
+    }catch(const std::exception &e){statusBar()->showMessage(tr("Навигация: %1").arg(QString::fromUtf8(e.what())),7000);}
+    if(!autoNavigation_->isChecked())navigationSignature_.clear();
+}
+void MainWindow::refreshNavigationLive(){
+    if(!session_||!ready_||busy_||sourceEditing_||QApplication::mouseButtons()!=Qt::NoButton){if(navigationTimer_&&session_&&autoNavigation_->isChecked())navigationTimer_->start();return;}
+    const auto token=generation_;page_->runJavaScript("BookForge.capture()",world,[g=QPointer<MainWindow>(this),token](const QVariant &v){
+        if(!g||token!=g->generation_||g->busy_||g->sourceEditing_)return;
+        const auto m=v.toMap();if(!m.value("ok").toBool())return;
+        if(m.value("changed").toBool()){const auto bytes=m.value("xml").toString().toUtf8();try{EpubArchive::validateXhtml(bytes);}catch(...){return;}g->drafts_[g->active_]=bytes;g->handler_->setDraft(g->active_,bytes);g->unsaved_=true;}
+        g->refreshNavigationDrafts();
+    });
 }
 
 void MainWindow::pollState() {
@@ -769,6 +838,7 @@ void MainWindow::pollState() {
             self->actions_.value("undo")->setEnabled(state.value("undo").toBool());
             self->actions_.value("redo")->setEnabled(state.value("redo").toBool());
             self->updateImageBar(state.value("image").toMap());
+            if(!state.value("pointerSelecting").toBool())self->updateTextStyles(state.value("styleInfo").toMap());
             if(self->family_&&!self->family_->hasFocus()&&!self->family_->lineEdit()->hasFocus()&&!self->family_->view()->isVisible()){
                 QString name=state.value("fontFamily").toString().section(',',0,0).trimmed();name.remove('"');name.remove('\'');
                 if(!name.isEmpty()){QSignalBlocker b(self->family_);self->family_->setCurrentText(name);}
@@ -787,9 +857,12 @@ void MainWindow::pollState() {
             self->status_->setText(cells>0 ? self->tr("Выделено ячеек: %1 • %2").arg(cells).arg(self->active_) :
                 self->tr("Визуальный режим • %1").arg(self->active_));
             const int revision=state.value("revision").toInt();
+            const auto signature=state.value("navigationSignature").toString();
+            if(self->autoNavigation_&&self->autoNavigation_->isChecked()&&signature!=self->navigationSignature_){self->navigationSignature_=signature;self->navigationTimer_->start();}
+
             self->visualSourceTarget_=state.value("sourceTarget").toMap();
             self->syncSource(revision,state.value("dirty").toBool());
-            self->highlightSourceTarget();
+            if(!state.value("pointerSelecting").toBool())self->highlightSourceTarget();
             if(self->outlineDock_ && self->outlineDock_->isVisible() && revision!=self->outlineRevision_) {
                 self->outlineRevision_=revision; self->refreshOutline();
             }
@@ -825,8 +898,8 @@ void MainWindow::buildSourceDock() {
     auto *controls=new QHBoxLayout;
     editSource_=new QPushButton(tr("Редактировать код"),panel);editSource_->setObjectName("editSource");
     applySource_=new QPushButton(tr("Применить"),panel);applySource_->setObjectName("applySource");
-    cancelSource_=new QPushButton(tr("Отмена"),panel);cancelSource_->setObjectName("cancelSource");
-    controls->addWidget(editSource_);controls->addWidget(applySource_);controls->addWidget(cancelSource_);
+    cancelSource_=new QPushButton(tr("Отменить неприменённый код"),panel);cancelSource_->setObjectName("cancelSource");
+    editSource_->hide();applySource_->hide();controls->addWidget(cancelSource_);cancelSource_->hide();
     controls->addStretch();
     layout->addLayout(controls);
     auto *sourceViewControls=new QHBoxLayout;sourceViewControls->addWidget(formatSource_);sourceViewControls->addWidget(fullSource_);sourceViewControls->addStretch();layout->addLayout(sourceViewControls);
@@ -837,8 +910,27 @@ void MainWindow::buildSourceDock() {
     source_->setReadOnly(true);
     syncPositions_=new QCheckBox(tr("Связать выделение с визуальным редактором"),panel);syncPositions_->setChecked(QSettings().value("editor/syncPositions",true).toBool());layout->addWidget(syncPositions_);
     connect(syncPositions_,&QCheckBox::toggled,this,[this](bool on){QSettings().setValue("editor/syncPositions",on);lastSourceTarget_.clear();if(on)highlightSourceTarget();});
-    connect(source_,&QPlainTextEdit::cursorPositionChanged,this,&MainWindow::syncVisualFromSource);
-    connect(source_,&QPlainTextEdit::selectionChanged,this,&MainWindow::syncVisualFromSource);
+    sourceSelectionTimer_=new QTimer(this);sourceSelectionTimer_->setSingleShot(true);sourceSelectionTimer_->setInterval(140);
+    connect(sourceSelectionTimer_,&QTimer::timeout,this,&MainWindow::syncVisualFromSource);
+    connect(source_,&QPlainTextEdit::cursorPositionChanged,this,[this]{sourceSelectionTimer_->start();});
+    connect(source_,&QPlainTextEdit::selectionChanged,this,[this]{sourceSelectionTimer_->start();});
+    sourceTimer_=new QTimer(this);sourceTimer_->setSingleShot(true);sourceTimer_->setInterval(750);
+    connect(sourceTimer_,&QTimer::timeout,this,[this]{endSourceEdit(true,true);});
+    connect(source_,&QPlainTextEdit::textChanged,this,[this]{
+        if(busy_||!sourceWritable_)return;
+        sourceEditing_=true;source_->document()->setModified(true);
+        sourceStatus_->setText(tr("Проверка и обновление XHTML…"));sourceTimer_->start();refreshUi();
+    });
+    connect(qApp,&QApplication::focusChanged,this,[this](QWidget *,QWidget *now){
+        if(now!=source_||!ready_||busy_||sourceEditing_||sourcePending_)return;
+        // Obtain the latest visual snapshot before accepting keystrokes in code.
+        sourcePending_=true;source_->setReadOnly(true);const auto token=generation_;
+        page_->runJavaScript("BookForge.capture()",world,[g=QPointer<MainWindow>(this),token](const QVariant &v){
+            if(!g||token!=g->generation_)return;g->sourcePending_=false;
+            const auto m=v.toMap();if(m.value("ok").toBool()&&m.value("changed").toBool())g->setSourceText(m.value("xml").toString());
+            g->refreshUi();
+        });
+    });
     auto *wrapCode=new QCheckBox(tr("Перенос строк"),panel);wrapCode->setChecked(QSettings().value("editor/codeWrap",false).toBool());layout->addWidget(wrapCode);
     source_->setLineWrapMode(wrapCode->isChecked()?QPlainTextEdit::WidgetWidth:QPlainTextEdit::NoWrap);
     connect(wrapCode,&QCheckBox::toggled,this,[this](bool on){QSettings().setValue("editor/codeWrap",on);source_->setLineWrapMode(on?QPlainTextEdit::WidgetWidth:QPlainTextEdit::NoWrap);});
@@ -878,8 +970,10 @@ void MainWindow::buildSourceDock() {
 void MainWindow::setSourceText(const QString &text) {
     if(source_->toPlainText()==text)return;
     const auto old=source_->verticalScrollBar()->value();
+    const auto previous=source_->textCursor();
     QSignalBlocker b(source_);
     source_->setPlainText(text);
+    QTextCursor cursor(source_->document());cursor.setPosition(qMin(previous.anchor(),int(text.size())));cursor.setPosition(qMin(previous.position(),int(text.size())),QTextCursor::KeepAnchor);source_->setTextCursor(cursor);
     sourceLocations_.clear();sourceMapText_.clear();lastSourceTarget_.clear();
     source_->document()->setModified(false);
     source_->verticalScrollBar()->setValue(old);
@@ -901,7 +995,7 @@ void MainWindow::updateSourceFromDisk() {
         if(decoder.hasError()||decoded.contains(QChar(0)))throw std::runtime_error("Unsupported text encoding");
         setSourceText(decoded);
         sourceStatus_->setText(sourceWritable_?
-            tr("%1 • просмотр. Для правки нажмите «Редактировать код».").arg(sourcePath_):
+            tr("%1 • изменения применяются автоматически.").arg(sourcePath_):
             tr("%1 • только чтение").arg(sourcePath_));
     } catch(const std::exception &e) {
         setSourceText({});
@@ -914,11 +1008,11 @@ void MainWindow::syncSource(int revision,bool dirty) {
     if(!sourceDock_->isVisible()||sourceEditing_||sourcePending_||sourceRevision_==revision)return;
     sourceRevision_=revision;
     if(!dirty) {updateSourceFromDisk();highlightSourceTarget();return;}
-    sourcePending_=true;
+    sourcePending_=true;refreshUi();
     const auto token=generation_;
     page_->runJavaScript("BookForge.capture()",world,[guard=QPointer<MainWindow>(this),token](const QVariant &v){
         if(!guard||token!=guard->generation_)return;
-        auto *self=guard.data();self->sourcePending_=false;
+        auto *self=guard.data();self->sourcePending_=false;self->refreshUi();
         if(self->busy_||self->sourceEditing_||!self->sourceDock_->isVisible()) {self->sourceRevision_=-1;return;}
         const auto result=v.toMap();
         if(!result.value("ok").toBool()){self->sourceRevision_=-1;return;}
@@ -946,14 +1040,15 @@ void MainWindow::beginSourceEdit() {
     });
 }
 
-void MainWindow::endSourceEdit(bool apply) {
+void MainWindow::endSourceEdit(bool apply,bool automatic) {
     if(!sourceEditing_||busy_)return;
+    sourceTimer_->stop();
     const bool changed=source_->document()->isModified();
     if(!apply && changed && QMessageBox::question(this,tr("Отмена"),
         tr("Отменить неприменённые изменения кода?"))!=QMessageBox::Yes)return;
     if(apply && changed) {
         try {
-            if(sourceType_=="application/xhtml+xml"&&syncPositions_->isChecked())pendingSourceElement_=sourceElementAtCursor();
+            if(sourceType_=="application/xhtml+xml"&&syncPositions_->isChecked()){pendingSourceElement_=sourceElementAtCursor();pendingSourceElement_["select"]=source_->textCursor().hasSelection();}
             QString text=source_->toPlainText();
             // The edited source is persisted in UTF-8, with a matching declaration.
             if(sourceType_=="application/xhtml+xml") {
@@ -972,12 +1067,17 @@ void MainWindow::endSourceEdit(bool apply) {
             if(sourceType_=="application/xhtml+xml")EpubArchive::validateXhtml(bytes);
             drafts_.insert(sourcePath_,bytes);handler_->setDraft(sourcePath_,bytes);
             unsaved_=true;
-        } catch(const std::exception &e){pendingSourceElement_.clear();showError(tr("Код не применён: %1").arg(QString::fromUtf8(e.what())));return;}
+        } catch(const std::exception &e){pendingSourceElement_.clear();sourceStatus_->setText(tr("Код пока не применён: %1").arg(QString::fromUtf8(e.what())));if(!automatic)showError(sourceStatus_->text());return;}
     }
     sourceEditing_=false;
+    if(apply&&changed&&autoNavigation_&&autoNavigation_->isChecked()){const bool wasReady=ready_;ready_=false;refreshNavigationDrafts();ready_=wasReady;}
     sourceDock_->setFeatures(QDockWidget::DockWidgetClosable|QDockWidget::DockWidgetMovable|QDockWidget::DockWidgetFloatable);
     source_->document()->setModified(false);
-    if(apply&&changed){resetSearch();refreshStyles();loadResource(currentItem_);}
+    if(apply&&changed){
+        sourceRestorePos_=source_->textCursor().position();sourceRestoreAnchor_=source_->textCursor().anchor();sourceRestoreScroll_=source_->verticalScrollBar()->value();sourceRestoreFocus_=source_->hasFocus();
+        resetSearch();refreshStyles();loadResource(currentItem_);
+        if(!loading_&&sourceRestoreFocus_){sourceRestoreFocus_=false;source_->setFocus();}
+    }
     else {updateSourceFromDisk();setBusy(false);if(ready_)view_->setFocus();}
 }
 
@@ -1108,8 +1208,8 @@ void MainWindow::refreshOutline() {
         if(!guard||token!=guard->generation_)return;
         auto *self=guard.data();auto *tree=self->outline_;tree->clear();
         QList<QPair<int,QString>> live;for(const auto &item:v.toList()){const auto m=item.toMap();live.append({m.value("level").toInt(),m.value("text").toString()});}
+        QList<QPair<int,QTreeWidgetItem*>> stack;
         auto append=[&](QTreeWidgetItem *parent,const QString &entry,const QList<QPair<int,QString>> &headings){
-            QList<QPair<int,QTreeWidgetItem*>> stack;
             for(int i=0;i<headings.size();++i){const auto &h=headings[i];while(!stack.isEmpty()&&stack.last().first>=h.first)stack.removeLast();
                 QString label=QString("H%1  %2").arg(h.first).arg(h.second.left(150));
                 auto *node=stack.isEmpty()?(parent?new QTreeWidgetItem(parent,{label}):new QTreeWidgetItem(tree,{label})):new QTreeWidgetItem(stack.last().second,{label});
@@ -1128,7 +1228,7 @@ void MainWindow::refreshOutline() {
                     }
                     heads=self->outlineCache_.value(r.archivePath);
                 }catch(...){continue;}
-                if(!heads.isEmpty()){auto *file=new QTreeWidgetItem(tree,{QFileInfo(r.archivePath).fileName()});file->setToolTip(0,r.archivePath);append(file,r.archivePath,heads);}
+                if(!heads.isEmpty())append(nullptr,r.archivePath,heads);
                 break;
             }
         }tree->expandAll();

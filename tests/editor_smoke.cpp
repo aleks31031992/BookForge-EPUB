@@ -172,6 +172,21 @@ int main(int argc, char **argv) {
         EpubArchive::saveStructure(mergedTarget,stylesTarget,global.changes,global.additions,global.removals);
         require(EpubArchive::read(stylesTarget,global.resource).contains("h6")&&EpubArchive::read(stylesTarget,entry).contains("bookforge-global.css")&&EpubArchive::read(stylesTarget,book.resources[1].archivePath).contains("bookforge-global.css"),"Common styles were not linked to every chapter");
         require(EpubArchive::read(source,entry)==firstOriginal,"Structural operations changed source");
+        require(EpubArchive::read(stylesTarget,entry).count("xmlns=\"http://www.w3.org/1999/xhtml\"")==1,"Redundant default namespace declarations remain");
+        const auto overrideRule=BookStructure::globalRule(stylesTarget,entry,global.resource,"p",{{"font-family","serif"}},false);
+        require(overrideRule.changes.value(global.resource).contains("font-family: serif !important"),"Global paragraph override missing");
+        auto navFirst=firstOriginal;navFirst.replace("<p id=\"formula\" class=\"formula\">H2O and NAD+</p>","<h1 id=\"formula\">H2O and NAD+</h1>");
+        const auto secondPath=book.resources[1].archivePath;
+        auto navSecond=EpubArchive::read(source,secondPath);navSecond.replace("<p id=\"target\">Second chapter</p>","<h2 id=\"target\">Second chapter</h2>");
+        QHash<QString,QByteArray> navDocs{{entry,navFirst},{secondPath,navSecond}};
+        const auto nav=BookStructure::navigation(book,[&](const QString &path){return navDocs.value(path);},true);
+        require(nav.value(entry).contains("chapter2.xhtml#target")&&nav.value(secondPath).contains("chapter%201.xhtml#formula"),"Cross-chapter hierarchical navigation missing");
+        for(auto it=nav.cbegin();it!=nav.cend();++it){EpubArchive::validateXhtml(it.value());navDocs[it.key()]=it.value();}
+        const auto removedNav=BookStructure::navigation(book,[&](const QString &path){return navDocs.value(path);},false);
+        require(!removedNav.value(entry).contains("data-bf-navigation")&&!removedNav.value(secondPath).contains("data-bf-navigation"),"Generated navigation not removed");
+        const auto targets=BookStructure::linkTargets(firstOriginal);
+        require(std::any_of(targets.cbegin(),targets.cend(),[](const BookStructure::Target &t){return t.tag=="table"&&t.id=="t";}),"Table missing from link picker");
+
 
         std::unique_ptr<QWebEngineProfile> profile(createBookProfile(nullptr));
         auto *handler = new BookSchemeHandler(profile.get());
@@ -333,7 +348,7 @@ int main(int argc, char **argv) {
             auto *apply=window.findChild<QPushButton*>("applySource");
             require(web&&dock&&code&&edit&&apply,"Workspace source controls missing");
             auto *workspacePage=static_cast<BookPage*>(web->page());
-            waitFor([&]{return eval(*workspacePage,"typeof BookForge!=='undefined'").toBool()&&edit->isEnabled();},"Workspace chapter not ready");
+            waitFor([&]{return eval(*workspacePage,"typeof BookForge!=='undefined'").toBool()&&!code->isReadOnly();},"Workspace chapter not ready");
             auto *recent=window.findChild<QMenu*>("recentBooks");
             require(recent&&QSettings().value("files/recent").toStringList().contains(QFileInfo(source).canonicalFilePath()),"Recent book not recorded");
             auto *search=window.findChild<QAction*>("searchAction");auto *styles=window.findChild<QDockWidget*>("stylesDock");
@@ -351,7 +366,6 @@ int main(int argc, char **argv) {
             web->setFocus();
             require(eval(*workspacePage,"BookForge.jumpTo('cross')").toBool(),"Workspace selection for source sync failed");
             waitFor([&]{return code->textCursor().selectedText().contains("id=\"cross\"");},"Visual selection did not highlight source element");
-            edit->click();
             waitFor([&]{return !code->isReadOnly();},"Source editor not enabled");
             auto *mode=window.findChild<QComboBox*>("searchMode");auto *replacement=window.findChild<QLineEdit*>("searchReplacement");
             auto *replaceOne=window.findChild<QPushButton*>("replaceOne");
@@ -360,8 +374,8 @@ int main(int argc, char **argv) {
             replaceOne->click();waitFor([&]{return code->toPlainText().contains("NAD edited");},"Source regex replacement failed");
             auto newCode=code->toPlainText();newCode.replace("NAD+","NAD edited");
             code->setPlainText(newCode);code->document()->setModified(true);
-            apply->click();
-            waitFor([&]{return eval(*workspacePage,"typeof BookForge!=='undefined' && document.body.textContent.includes('NAD edited')").toBool()&&edit->isEnabled();},"Source edit did not update visual document");
+
+            waitFor([&]{return eval(*workspacePage,"typeof BookForge!=='undefined' && document.body.textContent.includes('NAD edited')").toBool()&&!code->isReadOnly();},"Source edit did not update visual document");
             require(eval(*workspacePage,R"JS((()=>{const a=document.querySelector('#anchor a');getSelection().collapse(a.firstChild,0);a.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,buttons:1}));a.dispatchEvent(new MouseEvent('click',{bubbles:true,button:0}));return true})())JS").toBool(),"Unable to click link");
             waitFor([&]{return workspacePage->url().path().endsWith("chapter2.xhtml")&&eval(*workspacePage,"typeof BookForge!=='undefined' && !!document.getElementById('target')").toBool();},"Internal chapter link did not navigate");
             auto *back=window.findChild<QAction*>("backLink");
