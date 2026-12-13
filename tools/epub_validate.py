@@ -38,7 +38,7 @@ def external(path):
 def main():
  ap=argparse.ArgumentParser(); ap.add_argument("epub"); ap.add_argument("--json",action="store_true"); ap.add_argument("--external",action="store_true"); a=ap.parse_args()
  result=internal(a.epub); tool=None
- if a.external: result,tool=internal(a.epub)+external(a.epub)[0],external(a.epub)[1]
+ if a.external:\n  ext,tool=external(a.epub); result.extend(ext)
  payload={"tool":tool or "bookforge-internal","diagnostics":result,"ok":not any(x["level"]=="error" for x in result)}
  if a.json: print(json.dumps(payload,ensure_ascii=False,indent=2))
  else:
