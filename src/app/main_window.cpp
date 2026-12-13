@@ -3,6 +3,7 @@
 #include "../editor/book_page.h"
 #include "source_highlighter.h"
 #include "toolbar_icons.h"
+#include "style_panel.h"
 
 #include <QAction>
 #include <QCloseEvent>
@@ -51,6 +52,7 @@
 #include <QVBoxLayout>
 #include <QToolButton>
 #include <QSettings>
+#include <QDateTime>
 #include <QStyle>
 #include <QStringDecoder>
 #include <QRegularExpression>
@@ -156,6 +158,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
                     guard->refreshOutline();
                 }
                 guard->setBusy(false);
+                guard->applySearchSelection();
                 guard->pollState();
             });
     });
@@ -176,6 +179,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     connect(timer, &QTimer::timeout, this, &MainWindow::pollState);
     timer->start(500);
     refreshUi();
+#ifndef BOOKFORGE_TESTING
+    if(QSettings().value("updates/automatic",true).toBool())QTimer::singleShot(3500,this,[this]{
+        const auto last=QSettings().value("updates/lastCheck").toDateTime();
+        if(QSettings().value("updates/automatic",true).toBool() &&
+           (!last.isValid()||last.secsTo(QDateTime::currentDateTimeUtc())>=86400))checkUpdates(false);
+    });
+#endif
 }
 
 MainWindow::~MainWindow() {
@@ -379,19 +389,6 @@ void MainWindow::buildActions() {
     auto *clearParagraph = paragraph->addAction(tr("Сбросить применённые свойства абзаца"), this,
         [this] { command("paragraphReset"); });
     actions_.insert("paragraphReset", clearParagraph);
-    auto *search = editMenu->addAction(tr("Найти в главе…"), QKeySequence(QKeySequence::Find), this, [this] {
-        if (!ready_ || busy_ || sourceEditing_) return;
-        bool ok = false;
-        const auto query = QInputDialog::getText(this, tr("Поиск"), tr("Найти текст:"), QLineEdit::Normal, {}, &ok);
-        if (ok && !query.isEmpty()) {
-            page_->findText(query);
-            view_->setFocus();
-        }
-    });
-    actions_.insert("find", search);
-    topBar->insertAction(settingsAction_, search); addIconAction("find",search);
-    auto *replace=editMenu->addAction(tr("Заменить текст в главе…"),QKeySequence("Ctrl+H"),this,&MainWindow::replaceInChapter);
-    actions_.insert("replace",replace);
     auto *viewMenu = menuBar()->addMenu(tr("Вид"));
     viewMenu->addAction(sourceToggle_);
     viewMenu->addAction(outlineAction);
@@ -428,10 +425,18 @@ void MainWindow::buildActions() {
     numericStyle(cellProperties,"table:cellBorder",tr("Толщина границы (px)"),1,0,10,0,"%numeric");
     numericStyle(cellProperties,"table:tableWidth",tr("Ширина таблицы (%)"),100,10,100,0,"%numeric");
     add("table:delete", tr("Удалить таблицу"), tr("Удалить всю таблицу"), tableBar_, tableMenu);
+    buildWorkspaceTools(file,editMenu,viewMenu,topBar);
 }
 
 void MainWindow::refreshUi() {
     open_->setEnabled(!busy_ && !sourceEditing_);
+    if(recentMenu_)recentMenu_->setEnabled(!busy_&&!sourceEditing_);
+    if(metadataAction_)metadataAction_->setEnabled(session_&&!busy_&&!sourceEditing_&&!rendererLost_);
+    if(stylesAction_)stylesAction_->setEnabled(session_&&!sourceEditing_&&!rendererLost_);
+    if(stylesPanel_)stylesPanel_->setEnabled(session_&&!busy_&&!sourceEditing_&&!rendererLost_);
+    if(searchAction_)searchAction_->setEnabled(session_&&!busy_&&!rendererLost_);
+    if(replaceAction_)replaceAction_->setEnabled(session_&&!busy_&&!rendererLost_);
+    if(searchDock_)searchDock_->widget()->setEnabled(session_&&!busy_&&!rendererLost_);
     save_->setEnabled(!busy_ && !sourceEditing_ && session_ && !rendererLost_);
     saveAs_->setEnabled(save_->isEnabled());
     tree_->setEnabled(!busy_ && !sourceEditing_);
@@ -478,8 +483,11 @@ void MainWindow::openBook(const QString &path) {
         session_ = std::move(next);
         snapshot_ = session_->filePath("source.epub");
         originalPath_ = path;
+        rememberRecent(path);
+        resetSearch();
         savePath_.clear(); book_ = book;
         handler_->setBook(snapshot_, book_);
+        refreshStyles();
         QSignalBlocker block(tree_);
         tree_->clear();
         auto *root = new QTreeWidgetItem(tree_, {book.title.isEmpty() ? QFileInfo(path).fileName() : book.title});
@@ -544,6 +552,7 @@ void MainWindow::loadResource(QTreeWidgetItem *item) {
         if(sourceWritable_) sourceDock_->show();
         placeholder_->setText(tr("Этот ресурс не является главой XHTML.\nТекстовые ресурсы доступны в панели кода (F4)."));
         setBusy(false);
+        applySearchSelection();
         return;
     }
     try {
@@ -614,7 +623,7 @@ void MainWindow::saveBook(bool saveAs, std::function<void(bool)> done) {
         setBusy(true);
         try {
             EpubArchive::save(snapshot_, target, drafts_);
-            savePath_ = target; unsaved_ = false; currentDirty_ = false;
+            savePath_ = target; rememberRecent(target); unsaved_ = false; currentDirty_ = false;
             setWindowTitle(QFileInfo(target).fileName() + " — BookForge EPUB[*]");
             statusBar()->showMessage(tr("EPUB сохранён и проверен"), 5000);
             setBusy(false);
@@ -627,6 +636,7 @@ void MainWindow::saveBook(bool saveAs, std::function<void(bool)> done) {
 }
 
 void MainWindow::confirmLeave(std::function<void()> done) {
+    if(stylesPanel_&&!stylesPanel_->confirmDiscard())return;
     if (rendererLost_) {
         if (QMessageBox::question(this, tr("Движок остановлен"),
             tr("Оставить текущую сессию без сохранения?")) == QMessageBox::Yes) done();
@@ -863,6 +873,7 @@ void MainWindow::syncSource(int revision,bool dirty) {
 
 void MainWindow::beginSourceEdit() {
     if(busy_||sourceEditing_||!sourceWritable_)return;
+    if(stylesPanel_&&!stylesPanel_->confirmDiscard())return;
     capture([this](bool ok){
         if(!ok)return;
         updateSourceFromDisk();
@@ -906,7 +917,7 @@ void MainWindow::endSourceEdit(bool apply) {
     sourceEditing_=false;
     sourceDock_->setFeatures(QDockWidget::DockWidgetClosable|QDockWidget::DockWidgetMovable|QDockWidget::DockWidgetFloatable);
     source_->document()->setModified(false);
-    if(apply&&changed)loadResource(currentItem_);
+    if(apply&&changed){resetSearch();refreshStyles();loadResource(currentItem_);}
     else {updateSourceFromDisk();setBusy(false);if(ready_)view_->setFocus();}
 }
 
@@ -916,9 +927,10 @@ void MainWindow::showSettings() {
     auto *theme=new QComboBox(&dialog);
     theme->addItem(tr("Системная"),"system");theme->addItem(tr("Светлая"),"light");theme->addItem(tr("Тёмная"),"dark");
     theme->setCurrentIndex(qMax(0,theme->findData(theme_)));
+    auto *autoUpdate=new QCheckBox(tr("Автоматически проверять обновления GitHub (раз в сутки)"),&dialog);autoUpdate->setChecked(QSettings().value("updates/automatic",true).toBool());
     auto *darkPage=new QCheckBox(tr("Тёмная подложка в редакторе (не сохраняется в EPUB)"),&dialog);darkPage->setChecked(darkPage_);
     auto *zoom=new QSpinBox(&dialog);zoom->setRange(50,300);zoom->setSuffix("%");zoom->setValue(qRound(view_->zoomFactor()*100));
-    form->addRow(tr("Тема интерфейса"),theme);form->addRow(darkPage);form->addRow(tr("Масштаб книги"),zoom);
+    form->addRow(tr("Тема интерфейса"),theme);form->addRow(darkPage);form->addRow(tr("Масштаб книги"),zoom);form->addRow(autoUpdate);
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);
     form->addRow(buttons);
     connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
@@ -926,7 +938,7 @@ void MainWindow::showSettings() {
     if(dialog.exec()!=QDialog::Accepted)return;
     theme_=theme->currentData().toString();darkPage_=darkPage->isChecked();
     QSettings settings;settings.setValue("appearance/theme",theme_);settings.setValue("appearance/darkPage",darkPage_);
-    settings.setValue("appearance/zoom",zoom->value());
+    settings.setValue("appearance/zoom",zoom->value());settings.setValue("updates/automatic",autoUpdate->isChecked());
     view_->setZoomFactor(zoom->value()/100.0);
     applyTheme();
 }
@@ -977,7 +989,7 @@ QTreeWidgetItem *MainWindow::itemForEntry(const QString &entry) const {
         const auto data=(*it)->data(0,ResourceRole);
         if(data.isValid()&&data.toInt()>=0&&data.toInt()<book_.resources.size()) {
             const auto &r=book_.resources.at(data.toInt());
-            if(r.editable()&&r.archivePath==entry)return *it;
+            if(r.sourceEditable()&&r.archivePath==entry)return *it;
         }
         ++it;
     }
@@ -991,7 +1003,8 @@ void MainWindow::followLink(const QString &href) {
         return;
     }
     const QString entry=url.path(QUrl::FullyDecoded).mid(1);
-    if(!itemForEntry(entry)){statusBar()->showMessage(tr("Раздел по ссылке не найден: %1").arg(entry),6000);return;}
+    auto *target=itemForEntry(entry);
+    if(!target||!book_.resources.at(target->data(0,ResourceRole).toInt()).editable()){statusBar()->showMessage(tr("Раздел по ссылке не найден: %1").arg(entry),6000);return;}
     navigation_.append({active_,QString()});
     navigateTo(entry,url.fragment(QUrl::FullyDecoded));
 }
@@ -1044,25 +1057,5 @@ void MainWindow::refreshOutline() {
             stack.append({level,node});
         }
         tree->expandAll();
-    });
-}
-
-void MainWindow::replaceInChapter() {
-    if(!ready_||busy_||sourceEditing_)return;
-    QDialog dialog(this);dialog.setWindowTitle(tr("Найти и заменить в главе"));
-    auto *layout=new QFormLayout(&dialog);
-    auto *find=new QLineEdit(&dialog), *replace=new QLineEdit(&dialog);
-    auto *match=new QCheckBox(tr("Учитывать регистр"),&dialog);match->setChecked(true);
-    layout->addRow(tr("Найти"),find);layout->addRow(tr("Заменить на"),replace);layout->addRow(match);
-    auto *hint=new QLabel(tr("Замена выполняется внутри текстовых фрагментов, не затрагивая теги и атрибуты."),&dialog);hint->setWordWrap(true);layout->addRow(hint);
-    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);buttons->button(QDialogButtonBox::Ok)->setText(tr("Заменить все в главе"));
-    layout->addRow(buttons);connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    if(dialog.exec()!=QDialog::Accepted||find->text().isEmpty())return;
-    auto args=QJsonDocument(QJsonArray{find->text(),replace->text(),match->isChecked()}).toJson(QJsonDocument::Compact);
-    const auto token=generation_;
-    page_->runJavaScript("BookForge.replaceText(..."+QString::fromUtf8(args)+")",world,[guard=QPointer<MainWindow>(this),token](const QVariant &result){
-        if(!guard||token!=guard->generation_)return;
-        guard->statusBar()->showMessage(guard->tr("Заменено фрагментов: %1").arg(result.toInt()),5000);
-        guard->view_->setFocus();guard->pollState();
     });
 }

@@ -87,3 +87,10 @@ manifest/spine editing, add/remove/rename resources with link updates, metadata
 editing, generate EPUB TOC, whole-book regex search/replace, EPUBCheck validation,
 spellcheck and plugin compatibility. Existing book resources remain protected
 until these capabilities are implemented and tested.
+
+
+## 0.4.0 book tools
+- OPF metadata patching is restricted to direct Dublin Core fields; unchanged XML outside metadata, unique identifier, refinements and archive members are preserved.
+- Search uses Qt PCRE2 with Unicode properties for source and visual segments. Visual segments stop at block/cell boundaries and preserve inline tags when replacing. Changes are validated and staged atomically before saving.
+- The CSS dock edits existing rule ranges and preserves other rules including nested conditional rules. Complex nested declarations are delegated to the source pane. Preview is illustrative, while applying reloads the actual chapter.
+- Updates are checked outside the isolated EPUB WebEngine profile by an HTTPS request to the repository's latest stable release. Only version metadata is fetched. No book paths or content are transmitted; no executable is installed automatically. Version tags drive the release workflow.

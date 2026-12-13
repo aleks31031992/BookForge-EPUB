@@ -1,6 +1,7 @@
 #include "../src/editor/book_page.h"
 #include "../src/app/main_window.h"
 #include "../src/epub/epub_archive.h"
+#include "../src/epub/book_tools.h"
 
 #include <QApplication>
 #include <QEventLoop>
@@ -13,6 +14,12 @@
 #include <QTextDocument>
 #include <QPushButton>
 #include <QAction>
+#include <QComboBox>
+#include <QCheckBox>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMenu>
+#include <QSettings>
 #include <QElapsedTimer>
 #include <QThread>
 #include <functional>
@@ -74,9 +81,9 @@ void fixture(const QString &path) {
     const QList<QPair<QByteArray, QByteArray>> entries{
         {"mimetype", "application/epub+zip"},
         {"META-INF/container.xml", R"(<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="OPS/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>)"},
-        {"OPS/package.opf", R"(<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test</dc:title><dc:identifier id="id">test</dc:identifier><dc:language>ru</dc:language></metadata><manifest><item id="c1" href="text/chapter%201.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="text/chapter2.xhtml" media-type="application/xhtml+xml"/><item id="css" href="styles/style.css" media-type="text/css"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>)"},
+        {"OPS/package.opf", R"(<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test</dc:title><dc:identifier id="id">test</dc:identifier><dc:language>ru</dc:language><dc:creator id="author">Original</dc:creator><meta refines="#author" property="role">aut</meta></metadata><manifest><item id="c1" href="text/chapter%201.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="text/chapter2.xhtml" media-type="application/xhtml+xml"/><item id="css" href="styles/style.css" media-type="text/css"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>)"},
         {"OPS/text/chapter 1.xhtml", R"(<?xml version="1.0" encoding="UTF-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter</title><link rel="stylesheet" href="../styles/style.css"/><script>document.documentElement.setAttribute('data-executed','yes');</script></head><body><section epub:type="chapter"><p id="formula" class="formula">H2O and NAD+</p><p id="anchor">A <a href="chapter2.xhtml#target">link</a>.</p><table id="t"><tbody><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></tbody></table><p id="last">End</p></section></body></html>)"},
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter</title><link rel="stylesheet" href="../styles/style.css"/><script>document.documentElement.setAttribute('data-executed','yes');</script></head><body><section epub:type="chapter"><p id="formula" class="formula">H2O and NAD+</p><p id="cross">A <em>bold</em> word 42</p><p id="anchor">A <a href="chapter2.xhtml#target">link</a>.</p><table id="t"><tbody><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></tbody></table><p id="last">End</p></section></body></html>)"},
         {"OPS/text/chapter2.xhtml", R"(<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Untouched</title></head><body><p id="target">Second chapter</p></body></html>)"},
         {"OPS/styles/style.css", ".formula { color: rgb(10, 20, 30); }"}
     };
@@ -98,6 +105,9 @@ void fixture(const QString &path) {
 int main(int argc, char **argv) {
     BookSchemeHandler::registerScheme();
     QApplication app(argc, argv);
+    QApplication::setOrganizationName("BookForge-tests");
+    QApplication::setApplicationName("BookForge-smoke");
+    QSettings().clear();
     try {
         QTemporaryDir dir;
         require(dir.isValid(), "No temporary directory");
@@ -110,6 +120,36 @@ int main(int argc, char **argv) {
         const auto firstOriginal = EpubArchive::read(source, entry);
         EpubArchive::validateXhtml(firstOriginal);
         const auto untouched = EpubArchive::read(source, book.resources[1].archivePath);
+        // Metadata patches preserve the manifest/spine and advanced OPF metadata verbatim.
+        const auto opf=EpubArchive::read(source,book.packagePath);
+        auto fields=BookTools::metadata(opf);
+        for(auto &f:fields)if(f.name=="dc:title")f.value="New & title";else if(f.name=="dc:creator")f.value="New author";
+        fields.append({"dc:publisher","Publisher",{},true,-1});
+        const auto newOpf=BookTools::editMetadata(opf,fields);
+        BookTools::validateMetadataChange(opf,newOpf);
+        require(newOpf.contains("New &amp; title")&&newOpf.contains("New author")&&newOpf.contains("Publisher"),"OPF metadata change missing");
+        require(newOpf.contains("<meta refines=\"#author\" property=\"role\">aut</meta>"),"Metadata refinement lost");
+        require(newOpf.mid(newOpf.indexOf("<manifest>"))==opf.mid(opf.indexOf("<manifest>")),"OPF outside metadata changed");
+        bool badOpf=false;auto tampered=newOpf;tampered.replace("idref=\"c1\"","idref=\"c2\"");
+        try{BookTools::validateMetadataChange(opf,tampered);}catch(...){badOpf=true;}
+        require(badOpf,"Unsafe OPF spine change accepted");
+        const auto expr=BookTools::expression(R"(bold\s+word\s+(\d+))",true,true,false);
+        const auto segments=BookTools::visualSegments(firstOriginal);
+        const auto matches=BookTools::find(segments,expr,"text $1",true);
+        require(matches.size()==1&&matches[0].matched=="bold word 42"&&matches[0].replacement=="text 42","Search across inline tag or regex captures failed");
+        const auto replaced=BookTools::replaceVisual(firstOriginal,matches);
+        require(BookTools::visualSegments(replaced).join("|").contains("A text 42")&&replaced.contains("<em"),"Visual replacement lost inline formatting");
+        const auto codeMatches=BookTools::find({"A1 A2"},BookTools::expression("A(\\d)",true,true,false),"B\\1",true);
+        require(BookTools::replaceSource("A1 A2",codeMatches)=="B1 B2","Source regex replacement failed");
+        const QString cssSource="/* header */ p.note { /* keep */ color: red; font-size: 1em; } @media screen { h1 { text-align: center; } } .untouched { padding: 1em; }";
+        auto rules=BookTools::cssRules(cssSource);require(rules.size()==3&&rules[0].editable&&rules[1].selector=="h1","CSS rule parsing failed");
+        auto props=BookTools::cssProperties(cssSource.mid(rules[0].open+1,rules[0].close-rules[0].open-1));
+        for(auto &p:props)if(p.name=="color")p.value="#112233";
+        const auto styled=BookTools::rewriteCssRule(cssSource,rules[0],rules[0].selector,props);
+        require(styled.contains("color: #112233;")&&styled.contains("/* keep */")&&styled.endsWith(".untouched { padding: 1em; }"),"CSS graphical change damaged another rule");
+        const auto metaTarget=dir.filePath("metadata.epub");EpubArchive::save(source,metaTarget,{{book.packagePath,newOpf}});
+        require(EpubArchive::inspect(metaTarget).title=="New & title"&&EpubArchive::read(metaTarget,entry)==firstOriginal,"Metadata EPUB round trip failed");
+
 
         std::unique_ptr<QWebEngineProfile> profile(createBookProfile(nullptr));
         auto *handler = new BookSchemeHandler(profile.get());
@@ -129,6 +169,9 @@ int main(int argc, char **argv) {
         const auto editor = QString::fromUtf8(js.readAll());
         require(eval(*page, editor).toBool(), "Editor initialization failed");
         require(!eval(*page, "BookForge.capture().changed").toBool(), "Unedited document marked dirty");
+        const auto hit=matches.first();
+        require(eval(*page,QString("BookForge.selectSearch(%1,%2,%3,'bold word 42')").arg(hit.segment).arg(hit.offset).arg(hit.length)).toBool(),"Visual search selection mapping failed");
+        require(eval(*page,"getSelection().toString()").toString()=="bold word 42","Visual regex selection does not span inline formatting");
         require(eval(*page, R"JS((()=>{const n=document.getElementById("formula").firstChild; getSelection().setBaseAndExtent(n,1,n,2); document.dispatchEvent(new Event("selectionchange")); return true})())JS").toBool(), "Selection failed");
         run(*page, "BookForge.command('subscript')");
         require(eval(*page, "document.querySelector('#formula sub').textContent").toString() == "2", "Subscript markup missing");
@@ -203,10 +246,27 @@ int main(int argc, char **argv) {
             require(web&&dock&&code&&edit&&apply,"Workspace source controls missing");
             auto *workspacePage=static_cast<BookPage*>(web->page());
             waitFor([&]{return eval(*workspacePage,"typeof BookForge!=='undefined'").toBool()&&edit->isEnabled();},"Workspace chapter not ready");
+            auto *recent=window.findChild<QMenu*>("recentBooks");
+            require(recent&&QSettings().value("files/recent").toStringList().contains(QFileInfo(source).canonicalFilePath()),"Recent book not recorded");
+            auto *search=window.findChild<QAction*>("searchAction");auto *styles=window.findChild<QDockWidget*>("stylesDock");
+            auto *pattern=window.findChild<QLineEdit*>("searchPattern");auto *scope=window.findChild<QComboBox*>("searchScope");
+            auto *regex=window.findChild<QCheckBox*>("searchRegex");auto *results=window.findChild<QListWidget*>("searchResults");
+            auto *findAll=window.findChild<QPushButton*>("findAll");auto *findNext=window.findChild<QPushButton*>("findNext");
+            require(search&&styles&&pattern&&scope&&regex&&results&&findAll&&findNext,"Workspace tools missing");
+            search->trigger();pattern->setText("bold\\s+word\\s+\\d+");regex->setChecked(true);findNext->click();
+            waitFor([&]{return results->count()==1&&eval(*workspacePage,"getSelection().toString()").toString()=="bold word 42";},"Visual workspace regex search failed");
+            scope->setCurrentIndex(1);pattern->setText("Second chapter");findAll->click();
+            waitFor([&]{return results->count()==1;},"All-book search failed");
+            scope->setCurrentIndex(0);
             dock->show();
             waitFor([&]{return code->toPlainText().contains("NAD+");},"Source dock did not show current XHTML");
             edit->click();
             waitFor([&]{return !code->isReadOnly();},"Source editor not enabled");
+            auto *mode=window.findChild<QComboBox*>("searchMode");auto *replacement=window.findChild<QLineEdit*>("searchReplacement");
+            auto *replaceOne=window.findChild<QPushButton*>("replaceOne");
+            mode->setCurrentIndex(1);pattern->setText("NAD\\+");replacement->setText("NAD edited");findNext->click();
+            waitFor([&]{return code->textCursor().selectedText()=="NAD+";},"Source regex selection failed");
+            replaceOne->click();waitFor([&]{return code->toPlainText().contains("NAD edited");},"Source regex replacement failed");
             auto newCode=code->toPlainText();newCode.replace("NAD+","NAD edited");
             code->setPlainText(newCode);code->document()->setModified(true);
             apply->click();

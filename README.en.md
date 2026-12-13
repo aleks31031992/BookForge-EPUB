@@ -2,6 +2,10 @@
 
 Free desktop visual EPUB editor for Windows x64 and Linux x64, built with C++20 and Qt 6. [Russian](README.md)
 
+## 0.4.0 — book tools
+
+Persistent recent books, protected OPF Dublin Core metadata editing, a graphical CSS rules dock, current-file and book-wide PCRE2 find/replace in visual text or source code, and About/optional daily GitHub Releases update checks. Tested version tags publish a versioned Windows installer. Preview builds do not create releases. Complex CSS remains available in the source editor; cross-file replacement reloads the active chapter.
+
 ## Version 0.3.0 — editor workspace
 
 - F4 switches a syntax-highlighted source dock. Apply validated XHTML edits or CSS changes; visual editing pauses while editing source to avoid conflicts.

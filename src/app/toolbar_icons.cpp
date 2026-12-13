@@ -70,6 +70,8 @@ void draw(QPainter &p,const QString &id,QColor ink) {
     else if(id=="settings"){p.drawEllipse(QPointF(12,12),7,7);p.drawEllipse(QPointF(12,12),2.7,2.7);for(int i=0;i<8;i++){p.save();p.translate(12,12);p.rotate(i*45);line(0,-7,0,-10);p.restore();}}
     else if(id=="open"){path({{3,7},{10,7},{12,9},{21,9},{18,19},{3,19},{3,7}});line(6,5,11,5);}
     else if(id=="save"||id=="saveAs"){rect(4,3,16,18);rect(8,3,8,7);rect(8,14,8,7);if(id=="saveAs")plus(20,4);}
+    else if(id=="metadata"){rect(5,3,14,18);line(8,7,16,7);line(8,11,16,11);line(8,15,13,15);p.drawEllipse(QPointF(17,17),3,3);}
+    else if(id=="styles"){line(5,4,5,20);line(12,4,12,20);line(19,4,19,20);p.setBrush(ink);p.drawEllipse(QPointF(5,9),2.2,2.2);p.drawEllipse(QPointF(12,15),2.2,2.2);p.drawEllipse(QPointF(19,7),2.2,2.2);}
     else if(id=="find"){p.drawEllipse(QPointF(10,10),6,6);line(14,14,20,20);}
     else if(id=="back"){arrow(20,12,-15,0);}
     else if(id=="outline"){rect(4,3,16,18);line(8,7,16,7);line(8,12,16,12);line(8,17,16,17);}

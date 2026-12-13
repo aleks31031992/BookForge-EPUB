@@ -11,6 +11,7 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     QApplication::setApplicationName("BookForge EPUB");
     QApplication::setOrganizationName("BookForge");
+    QApplication::setApplicationVersion(BOOKFORGE_VERSION);
 
     QFile iconData(":/branding/bookforge.png.b64");
     if (iconData.open(QIODevice::ReadOnly)) {

@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.25)
-project(BookForgeEPUB VERSION 0.3.0 LANGUAGES CXX)
+project(BookForgeEPUB VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets WebEngineWidgets)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets WebEngineWidgets Xml Network)
 find_package(libzip 1.10 CONFIG REQUIRED)
 
 qt_add_executable(BookForgeEPUB
@@ -19,6 +19,11 @@ qt_add_executable(BookForgeEPUB
   src/editor/book_page.h
   src/epub/epub_archive.cpp
   src/epub/epub_archive.h
+    src/epub/book_tools.cpp
+    src/epub/book_tools.h
+    src/app/workspace_tools.cpp
+    src/app/style_panel.cpp
+    src/app/style_panel.h
 )
 qt_add_resources(BookForgeEPUB "editor" PREFIX "/" BASE "src" FILES src/editor/visual_editor.js)
 qt_add_resources(BookForgeEPUB "branding" PREFIX "/branding" BASE "assets" FILES assets/bookforge.png.b64)
@@ -33,7 +38,8 @@ if(WIN32)
   file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/bookforge.rc" "1 ICON \"${CMAKE_CURRENT_BINARY_DIR}/bookforge.ico\"\n")
   target_sources(BookForgeEPUB PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/bookforge.rc")
 endif()
-target_link_libraries(BookForgeEPUB PRIVATE Qt6::Widgets Qt6::WebEngineWidgets libzip::zip)
+target_link_libraries(BookForgeEPUB PRIVATE Qt6::Widgets Qt6::WebEngineWidgets Qt6::Xml Qt6::Network libzip::zip)
+target_compile_definitions(BookForgeEPUB PRIVATE BOOKFORGE_VERSION="${PROJECT_VERSION}")
 install(TARGETS BookForgeEPUB RUNTIME DESTINATION bin)
 
 
@@ -55,9 +61,15 @@ if(BUILD_TESTING)
     src/editor/book_page.h
     src/epub/epub_archive.cpp
     src/epub/epub_archive.h
+    src/epub/book_tools.cpp
+    src/epub/book_tools.h
+    src/app/workspace_tools.cpp
+    src/app/style_panel.cpp
+    src/app/style_panel.h
   )
   qt_add_resources(BookForgeEditorSmoke "editor_test" PREFIX "/" BASE "src" FILES src/editor/visual_editor.js)
-  target_link_libraries(BookForgeEditorSmoke PRIVATE Qt6::Widgets Qt6::WebEngineWidgets libzip::zip)
+  target_link_libraries(BookForgeEditorSmoke PRIVATE Qt6::Widgets Qt6::WebEngineWidgets Qt6::Xml Qt6::Network libzip::zip)
+  target_compile_definitions(BookForgeEditorSmoke PRIVATE BOOKFORGE_VERSION="${PROJECT_VERSION}" BOOKFORGE_TESTING)
   if(MSVC)
     target_compile_options(BookForgeEditorSmoke PRIVATE /utf-8)
   endif()

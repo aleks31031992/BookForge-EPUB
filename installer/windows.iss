@@ -1,5 +1,5 @@
 #define AppName "BookForge EPUB"
-#define AppVersion "0.3.0"
+#define AppVersion "0.4.0"
 
 [Setup]
 AppId={{2F97C2D6-5B0A-4E4C-8E8C-5D00F45D6CB8}
@@ -12,7 +12,7 @@ ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 LicenseFile=..\LICENSE
 OutputDir=..\artifacts
-OutputBaseFilename=BookForge-EPUB-Setup-x64
+OutputBaseFilename=BookForge-EPUB-{#AppVersion}-Setup-x64
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern

@@ -12,8 +12,16 @@
 #include <memory>
 
 #include "../epub/epub_archive.h"
+#include "../epub/book_tools.h"
 
 class QAction;
+class QMenu;
+class QLineEdit;
+class QCheckBox;
+class QListWidget;
+class QNetworkAccessManager;
+class QNetworkReply;
+class StylePanel;
 class QCloseEvent;
 class QComboBox;
 class QLabel;
@@ -71,12 +79,49 @@ private:
     void navigateTo(const QString &entry, const QString &fragment);
     void jumpToFragment();
     QTreeWidgetItem *itemForEntry(const QString &entry) const;
-    void replaceInChapter();
+    void buildWorkspaceTools(QMenu *file, QMenu *edit, QMenu *view, QToolBar *top);
+    void rememberRecent(const QString &path);
+    void refreshRecent();
+    void editMetadata();
+    void refreshStyles();
+    void applyStyle(const QString &path,const QString &before,const QString &after);
+    QByteArray resourceBytes(const QString &entry) const;
+    void showAbout();
+    void checkUpdates(bool manual);
+    void showSearch(bool replace);
+    void runSearch(int operation);
+    void scanSearch(int operation);
+    void chooseSearchHit(int index);
+    void applySearchSelection();
+    void resetSearch();
+    struct SearchHit {QString entry; BookTools::Match match; bool code=false;};
+
     void showOutline();
     void refreshOutline();
     void addIconAction(const QString &id, QAction *action);
 
 
+    QMenu *recentMenu_ = nullptr;
+    QAction *metadataAction_ = nullptr;
+    QAction *stylesAction_ = nullptr;
+    QAction *searchAction_ = nullptr;
+    QAction *replaceAction_ = nullptr;
+    QDockWidget *stylesDock_ = nullptr;
+    StylePanel *stylesPanel_ = nullptr;
+    QDockWidget *searchDock_ = nullptr;
+    QLineEdit *searchPattern_ = nullptr, *searchReplacement_ = nullptr;
+    QComboBox *searchMode_ = nullptr, *searchScope_ = nullptr;
+    QCheckBox *searchRegex_ = nullptr, *searchCase_ = nullptr, *searchWords_ = nullptr;
+    QListWidget *searchResults_ = nullptr;
+    QLabel *searchStatus_ = nullptr;
+    QList<SearchHit> searchHits_;
+    SearchHit pendingSearch_;
+    bool hasPendingSearch_ = false;
+    QString searchKey_;
+    int searchIndex_ = -1;
+    QNetworkAccessManager *updateNetwork_ = nullptr;
+    QNetworkReply *updateReply_ = nullptr;
+    bool updateManual_ = false;
     QTreeWidget *tree_ = nullptr;
     QTreeWidgetItem *currentItem_ = nullptr;
     QLabel *placeholder_ = nullptr;

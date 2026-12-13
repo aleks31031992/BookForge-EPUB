@@ -1,4 +1,5 @@
 #include "epub_archive.h"
+#include "book_tools.h"
 
 #include <QFileInfo>
 #include <QFile>
@@ -223,8 +224,9 @@ void EpubArchive::save(const QString &source, const QString &destination,
         for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
             const auto allowed = std::find_if(book.resources.cbegin(), book.resources.cend(),
                 [&](const EpubResource &r) { return r.sourceEditable() && r.archivePath == it.key(); });
-            if (allowed == book.resources.cend()) throw std::runtime_error("Only XHTML and CSS manifest files can be written");
-            if (allowed->editable()) validateXhtml(it.value());
+            if (it.key() == book.packagePath) BookTools::validateMetadataChange(readEntry(original.get(),book.packagePath),it.value());
+            else if (allowed == book.resources.cend()) throw std::runtime_error("Only XHTML, CSS and OPF metadata can be written");
+            else if (allowed->editable()) validateXhtml(it.value());
             else {
                 QStringDecoder decoder(QStringDecoder::Utf8);
                 const QString decoded = decoder.decode(it.value());

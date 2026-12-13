@@ -617,6 +617,47 @@
         }
         flush(); return count;
     }
+    // Keep the segmentation identical to BookTools::visualSegments. Search can
+    // span inline tags, but cannot accidentally cross paragraphs/table cells.
+    function searchableSegments() {
+        const block = new Set("address article aside blockquote dd div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr li main nav ol p pre section table tbody td tfoot th thead tr ul br".split(" "));
+        const skip = new Set(["script","style","textarea","template"]);
+        const out=[]; let current={text:"",nodes:[]};
+        const flush=()=>{if(current.text.length)out.push(current);current={text:"",nodes:[]};};
+        function walk(n) {
+            if(n.nodeType===Node.TEXT_NODE || n.nodeType===Node.CDATA_SECTION_NODE) {
+                if(n.data.length){current.text+=n.data;current.nodes.push(n);}return;
+            }
+            if(n.nodeType!==Node.ELEMENT_NODE)return;
+            if(n.namespaceURI!==XHTML||skip.has(n.localName)){flush();return;}
+            const boundary=block.has(n.localName);
+            if(boundary)flush();
+            for(const child of n.childNodes)walk(child);
+            if(boundary)flush();
+        }
+        walk(body);flush();return out;
+    }
+    function selectSearch(index,offset,length,expected) {
+        const g=searchableSegments()[index];
+        if(!g||offset<0||length<0||offset+length>g.text.length||g.text.slice(offset,offset+length)!==expected)return false;
+        const at=(n,end)=>{
+            let pos=0;
+            for(let i=0;i<g.nodes.length;++i){
+                const node=g.nodes[i],last=i===g.nodes.length-1,next=pos+node.data.length;
+                if(n<next||(n===next&&(end||last)))return [node,n-pos];
+                pos=next;
+            }return null;
+        };
+        const a=at(offset,length===0),b=at(offset+length,true);
+        if(!a||!b)return false;
+        clearCellSelection();selectedRule=null;
+        body.focus({preventScroll:true});
+        const range=document.createRange();range.setStart(...a);range.setEnd(...b);
+        const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+        savedRange=range.cloneRange();
+        const e=a[0].parentElement;if(e)e.scrollIntoView({block:"center",behavior:"instant"});
+        return true;
+    }
     const native = new Set(["bold","italic","underline","strikeThrough","subscript","superscript",
         "justifyLeft","justifyCenter","justifyRight","justifyFull","insertOrderedList","insertUnorderedList",
         "indent","outdent","removeFormat","formatBlock","fontName","fontSize","foreColor","hiliteColor",
@@ -681,6 +722,7 @@
         outline: () => headings().map((h,index)=>({index,level:Number(h.localName[1]),text:h.textContent.trim()})),
         jumpHeading: index => { clearCellSelection();selectedRule=null;const h=headings()[index]; if(!h) return false; h.scrollIntoView({block:"center"});placeCaret(h);return true; },
         replaceText,
+        selectSearch,
         takeCopy: () => { const value=pendingCopy; pendingCopy=null; return value; },
         takeLink: () => { const value=pendingLink; pendingLink=""; return value; },
         selectCells: (start,end) => selectCells(start,end),
