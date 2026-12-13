@@ -125,6 +125,11 @@ private:
     void navigateTo(const QString &entry, const QString &fragment);
     void jumpToFragment();
     QTreeWidgetItem *itemForEntry(const QString &entry) const;
+    void buildScriptsMenu();
+    void refreshScriptLibrary();
+    void runScriptFile(const QString &path);
+    void reviewParagraphs();
+    QMenu *scriptLibrary_=nullptr;
     void buildWorkspaceTools(QMenu *file, QMenu *edit, QMenu *view, QToolBar *top);
     void rememberRecent(const QString &path);
     void refreshRecent();

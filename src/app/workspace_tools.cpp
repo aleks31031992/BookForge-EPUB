@@ -112,18 +112,7 @@ void MainWindow::buildWorkspaceTools(QMenu *file,QMenu *edit,QMenu *view,QToolBa
         navigationSignature_=enabled?QString():QString("disable");
         capture([this](bool ok){if(ok){refreshNavigationDrafts();if(ready_)pollState();}});
     });
-    auto *scripts=menuBar()->addMenu(tr("Скрипты"));auto *repair=scripts->addAction(tr("Соединить разрывы выделенных абзацев…"),this,[this]{
-        if(!ready_||busy_||sourceEditing_)return;
-        if(QMessageBox::question(this,tr("Исправление разрывов"),tr("Соединить соседние выделенные абзацы, если первый не оканчивается знаком конца предложения, а следующий начинается со строчной буквы? Проверьте результат; отмена Ctrl+Z."))==QMessageBox::Yes)command("repairParagraphs");
-    });actions_["repairParagraphs"]=repair;
-    auto *runLocal=scripts->addAction(tr("Выполнить локальный JavaScript…"),this,[this]{
-        if(!ready_||busy_||sourceEditing_)return;
-        auto path=QFileDialog::getOpenFileName(this,tr("Выберите доверенный скрипт"),{},tr("JavaScript (*.js)"));if(path.isEmpty())return;
-        QFile f(path);if(f.size()>1024*1024||!f.open(QIODevice::ReadOnly)){showError(tr("Не удалось прочитать скрипт."));return;}
-        if(QMessageBox::question(this,tr("Запуск скрипта"),tr("Скрипт получит доступ к XHTML текущей главы. Запускайте только доверенные скрипты. Продолжить?"))!=QMessageBox::Yes)return;
-        const auto a=QJsonDocument(QJsonArray{QString::fromUtf8(f.readAll())}).toJson(QJsonDocument::Compact);
-        page_->runJavaScript("BookForge.runScript(..."+QString::fromUtf8(a)+")",world,[g=QPointer<MainWindow>(this)](const QVariant &v){if(g){const auto m=v.toMap();if(!m.value("ok").toBool())g->showError(m.value("error").toString());g->pollState();}});
-    });actions_["runLocalScript"]=runLocal;
+    buildScriptsMenu();
     auto *picture=bookMenu->addAction(tr("Вставить изображение…"),this,&MainWindow::insertPicture);actions_["insertPicture"]=picture;addIconAction("image",picture);formatBar_->addAction(picture);
     textStyleBar_=new QToolBar(tr("Свойства текста"),this);textStyleBar_->setObjectName("textStyleBar");textStyleBar_->setMovable(false);addToolBarBreak();addToolBar(textStyleBar_);
     textStyleInfo_=new QLabel(textStyleBar_);textStyleBar_->addWidget(textStyleInfo_);

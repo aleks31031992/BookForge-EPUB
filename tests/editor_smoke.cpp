@@ -5,6 +5,7 @@
 #include "../src/epub/book_structure.h"
 #include <QTabBar>
 #include <QTableWidget>
+#include <QDir>
 
 #include <QApplication>
 #include <QEventLoop>
@@ -203,6 +204,7 @@ int main(int argc, char **argv) {
         const auto nav=BookStructure::navigation(book,[&](const QString &path){return navDocs.value(path);},true);
         require(nav.value(entry).contains("bf-navigation-defaults")&&nav.value(entry).contains("#e7f2ff"),"Navigation defaults missing");
         require(nav.value(entry).contains("chapter2.xhtml#target")&&nav.value(secondPath).contains("chapter%201.xhtml#formula"),"Cross-chapter hierarchical navigation missing");
+        require(!nav.value(entry).contains("<ul")&&!nav.value(entry).contains("<li"),"Generated navigation should consist of real paragraphs");
         for(auto it=nav.cbegin();it!=nav.cend();++it){EpubArchive::validateXhtml(it.value());navDocs[it.key()]=it.value();}
         const auto removedNav=BookStructure::navigation(book,[&](const QString &path){return navDocs.value(path);},false);
         require(!removedNav.value(entry).contains("data-bf-navigation")&&!removedNav.value(secondPath).contains("data-bf-navigation"),"Generated navigation not removed");
@@ -368,6 +370,15 @@ int main(int argc, char **argv) {
             chooseBlocks("bullet-a","bullet-b");return true})())JS").toBool(),"Could not prepare list regression");
         run(*page,"BookForge.command('listMarker','square')");
         require(eval(*page,R"JS((()=>{const p=document.getElementById('case-a').parentElement;return Array.from(p.querySelectorAll('ul li'),e=>e.textContent.trim()).join('|')==='первый|второй'})())JS").toBool(),"Typed bullet prefixes were not removed");
+        run(*page,"BookForge.command('insertUnorderedList')");
+        require(eval(*page,R"JS(document.getElementById('bullet-a').parentElement.localName==='section'&&document.getElementById('bullet-b').parentElement.localName==='section')JS").toBool(),"Removing bullets must leave real paragraphs");
+        require(eval(*page,R"JS((()=>{const ns=document.body.namespaceURI,div=document.createElementNS(ns,'div');div.id="nav-paragraph-test";div.innerHTML='<p xmlns="'+ns+'"><a href="#formula">Up</a></p><a xmlns="'+ns+'" id="nav-a" href="#formula">First</a><br xmlns="'+ns+'"/><a xmlns="'+ns+'" id="nav-b" href="#anchor">Second</a><br xmlns="'+ns+'"/><a xmlns="'+ns+'" id="nav-c" href="#last">Third</a>';document.body.appendChild(div);
+            chooseBlocks("nav-a","nav-c");return true})())JS").toBool(),"Create navigation line break fixture");
+        run(*page,"BookForge.command('paragraphize')");
+        require(eval(*page,R"JS((()=>{const div=document.getElementById('nav-paragraph-test');return div.children.length===4&&Array.from(div.children).every(p=>p.localName==='p')&&div.querySelector('#nav-b').getAttribute('href')==='#anchor'&&!div.querySelector('br')})())JS").toBool(),"Paragraph conversion lost links or left br tags");
+        require(eval(*page,R"JS((()=>{const ns=document.body.namespaceURI,wrap=document.createElementNS(ns,'section');wrap.id="partial-list";wrap.innerHTML='<ol xmlns="'+ns+'" start="4"><li>Four</li><li id="middle"><a href="#formula">Five</a></li><li>Six</li></ol>';document.body.appendChild(wrap);chooseBlocks("middle","middle");return true})())JS").toBool(),"Create partial list fixture");
+        run(*page,"BookForge.command('paragraphize')");
+        require(eval(*page,R"JS((()=>{const el=document.getElementById('partial-list');return el.children.length===3&&el.children[0].start===4&&el.children[1].localName==='p'&&el.children[1].id==='middle'&&el.children[2].start===6&&el.children[1].querySelector('a').getAttribute('href')==='#formula'})())JS").toBool(),"Unlisting a single numbered item lost numbering or anchor");
         require(eval(*page,"chooseBlocks('case-a','case-b');true").toBool(),"Could not select sentence case paragraphs");
         run(*page,"BookForge.command('textCase','sentence')");
         require(eval(*page,R"JS(document.getElementById('case-a').textContent==='Первый абзац. Тест'&&document.getElementById('case-b').textContent==='Второй абзац')JS").toBool(),"Sentence case did not capitalize each paragraph");
@@ -380,6 +391,16 @@ int main(int argc, char **argv) {
         require(eval(*page,"chooseBlocks('styled','styled');true").toBool(),"Select styled paragraph");
         run(*page,"BookForge.command('inlineClass','')");
         require(eval(*page,"!document.querySelector('#styled span[style]') && document.getElementById('styled').textContent==='Example'").toBool(),"Clear inline presentation failed");
+        require(eval(*page,R"JS((()=>{const ns=document.body.namespaceURI,wrap=document.createElementNS(ns,'section');wrap.innerHTML='<p xmlns="'+ns+'" id="review-a">Это начало</p><p xmlns="'+ns+'" id="review-b">продолжение.</p>';document.body.appendChild(wrap);chooseBlocks("review-a","review-b");return true})())JS").toBool(),"Create interactive review fixture");
+        require(eval(*page,R"JS((()=>{const s=BookForge.reviewParagraphs("start");return s.ok&&!s.done&&s.first==="Это начало"&&s.second==="продолжение."})())JS").toBool(),"Interactive paragraph review failed to find candidate");
+        require(eval(*page,R"JS((()=>{const s=BookForge.reviewParagraphs("join");return s.ok&&s.done&&s.count===1&&document.getElementById("review-a").textContent==="Это начало продолжение."&&document.getElementById("review-b")?.localName==="span"})())JS").toBool(),"Interactive join lost text or ID");
+        run(*page,"BookForge.command('undo')");
+        require(eval(*page,"document.getElementById('review-b').localName==='p'").toBool(),"Interactive join did not undo");
+        require(eval(*page,R"JS(BookForge.runScript('function Run(){var p=document.createElement("p");p.id="legacy-script-test";p.textContent="Тест";window.external.BeginUndoUnit(document,"test");document.getElementById("fbw_body").appendChild(p);window.external.EndUndoUnit(document); }').ok)JS").toBool(),"FBE Run/DOM/undo adapter did not run");
+        require(eval(*page,"document.getElementById('legacy-script-test').namespaceURI===document.body.namespaceURI").toBool(),"Legacy script created invalid namespace");
+        run(*page,"BookForge.command('undo')");
+        require(eval(*page,"!document.getElementById('legacy-script-test')").toBool(),"Script undo did not restore document");
+        require(eval(*page,R"JS((()=>{const s=BookForge.runScript('function Run(){var p=document.createElement("p");p.id="script-error";document.getElementById("fbw_body").appendChild(p);document.selection.createRange();}');return !s.ok&&!document.getElementById("script-error")})())JS").toBool(),"Unsupported FBE API did not roll back partial edits");
         // Failed validation must not overwrite the already saved file.
         bool rejected = false;
         try { EpubArchive::save(source, target, {{entry,"<bad>"}}); }
@@ -404,6 +425,13 @@ int main(int argc, char **argv) {
             auto *regex=window.findChild<QCheckBox*>("searchRegex");auto *results=window.findChild<QListWidget*>("searchResults");
             auto *findAll=window.findChild<QPushButton*>("findAll");auto *findNext=window.findChild<QPushButton*>("findNext");
             require(search&&styles&&pattern&&scope&&regex&&results&&findAll&&findNext,"Workspace tools missing");
+            const auto scripts=dir.filePath("Scripts");require(QDir().mkpath(scripts+"/06_Чистка"),"Cannot create script library fixture");
+            QFile scriptFile(scripts+"/06_Чистка/01_Test.js");require(scriptFile.open(QIODevice::WriteOnly)&&scriptFile.write("function Run() {}")>0,"Cannot write library fixture");scriptFile.close();
+            QSettings().setValue("scripts/folder",scripts);
+            auto *library=window.findChild<QMenu*>("scriptLibrary");
+            require(library&&QMetaObject::invokeMethod(library,"aboutToShow",Qt::DirectConnection),"Script library menu missing");
+            require(library->actions().size()==1&&library->actions().first()->menu()&&library->actions().first()->menu()->actions().size()==1&&library->actions().first()->menu()->actions().first()->text()=="01_Test","Script folder hierarchy did not load");
+            QSettings().remove("scripts/folder");
             auto *currentStyle=window.findChild<QPushButton*>("editCurrentStyle");
             auto *cssSelector=window.findChild<QLineEdit*>("cssSelector");
             auto *cssRuleBox=window.findChild<QComboBox*>("cssRulesBox");

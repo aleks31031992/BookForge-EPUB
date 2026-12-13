@@ -307,6 +307,7 @@ void MainWindow::buildActions() {
         if(QStringList{"foreColor","hiliteColor","pageColor"}.contains(id))return colorGroup;
         if(id.startsWith("justify")||id=="indent"||id=="outdent")return alignGroup;
         if(id.endsWith("List"))return listGroup;
+        if(id=="paragraphize")return paragraphGroup;
         if(id=="table:insert"||id=="table:delete")return tableGeneral;
         if(id.startsWith("table:row"))return rowGroup;
         if(id.startsWith("table:col"))return columnGroup;
@@ -350,6 +351,7 @@ void MainWindow::buildActions() {
     blocks_->setMinimumContentsLength(12); blocks_->setToolTip(tr("Абзац, заголовки H1–H6, цитата"));
     paragraphGroup->addWidget(blocks_);
     connect(blocks_, &QComboBox::activated, this, [this](int index) { command("formatBlock", blocks_->itemData(index)); });
+    add("paragraphize", "¶", tr("Преобразовать выделение в абзацы (Ctrl+Shift+P)"), formatBar_, formatMenu, false, QKeySequence("Ctrl+Shift+P"));
     add("bold", tr("Ж"), tr("Полужирный (Ctrl+B)"), formatBar_, formatMenu, true, QKeySequence::Bold)->setFont([]{ QFont f; f.setBold(true); return f; }());
     add("italic", tr("К"), tr("Курсив (Ctrl+I)"), formatBar_, formatMenu, true, QKeySequence::Italic)->setFont([]{ QFont f; f.setItalic(true); return f; }());
     add("underline", tr("Ч"), tr("Подчёркнутый"), formatBar_, formatMenu, true, QKeySequence::Underline)->setFont([]{ QFont f; f.setUnderline(true); return f; }());
@@ -775,7 +777,8 @@ void MainWindow::command(const QString &name, const QVariant &value) {
             if (!guard || token != guard->generation_) return;
             const auto map = result.toMap();
             if (!map.value("ok").toBool()) guard->statusBar()->showMessage(errorText(map), 5000);
-            if(map.contains("count"))guard->statusBar()->showMessage(guard->tr("Соединено абзацев: %1").arg(map.value("count").toInt()),5000);
+            if(map.contains("message"))guard->statusBar()->showMessage(map.value("message").toString(),5000);
+            else if(map.contains("count"))guard->statusBar()->showMessage(guard->tr("Соединено абзацев: %1").arg(map.value("count").toInt()),5000);
             guard->view_->setFocus();
             guard->pollState();
         });

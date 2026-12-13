@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(BookForgeEPUB VERSION 0.6.2 LANGUAGES CXX)
+project(BookForgeEPUB VERSION 0.6.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,6 +27,7 @@ qt_add_executable(BookForgeEPUB WIN32
     src/app/book_workbench.cpp
     src/epub/book_tools.h
     src/app/workspace_tools.cpp
+    src/app/script_tools.cpp
     src/app/integrations.cpp
     src/app/style_panel.cpp
     src/app/style_panel.h
@@ -74,6 +75,7 @@ if(BUILD_TESTING)
     src/app/book_workbench.cpp
     src/epub/book_tools.h
     src/app/workspace_tools.cpp
+    src/app/script_tools.cpp
     src/app/integrations.cpp
     src/app/style_panel.cpp
     src/app/style_panel.h

@@ -517,6 +517,12 @@
         const selected=cellSelection;
         const cellStyles={"table:cellColor":"backgroundColor","table:cellAlign":"verticalAlign",
             "table:cellPadding":"padding","table:cellBorder":"borderWidth"};
+        if(name==="paragraphize"){
+            for(const cell of selected.cells){
+                const r=document.createRange();r.selectNodeContents(cell);selectRange(r);paragraphsFromSelection(r,cell);
+            }
+            placeCaret(selected.start);return true;
+        }
         if(["insertOrderedList","insertUnorderedList","listMarker"].includes(name)){
             for(const cell of selected.cells)listInCell(cell,name==="insertOrderedList",name==="listMarker"?String(value):null);
             placeCaret(selected.start);return true;
@@ -833,10 +839,149 @@
             else if(n.localName==="span"&&!n.attributes.length)unwrap(n);
         }
     }
+    // Turn inline runs separated by actual line breaks into real XHTML
+    // paragraphs, moving the existing nodes (including links and anchors).
+    const paragraphContainers="body,div,section,article,aside,blockquote,td,th,li,nav,figure";
+    const structuralChildren=new Set(["p","h1","h2","h3","h4","h5","h6","div","section","article","aside","blockquote","pre","ol","ul","dl","table","figure","figcaption","caption","hr","nav","script","style","address","header","footer","details","form"]);
+    function rangeHits(range,node){
+        if(!range)return true;
+        if(!range.intersectsNode(node))return false;
+        if(range.collapsed)return node===range.startContainer||node.contains?.(range.startContainer)||
+            (node.parentNode===range.startContainer&&Array.prototype.indexOf.call(node.parentNode.childNodes,node)===range.startOffset);
+        const q=document.createRange();q.selectNode(node);
+        const start=range.cloneRange(),end=range.cloneRange(),qs=q.cloneRange(),qe=q.cloneRange();
+        start.collapse(true);end.collapse(false);qs.collapse(true);qe.collapse(false);
+        return start.compareBoundaryPoints(Range.START_TO_START,qe)<0&&end.compareBoundaryPoints(Range.START_TO_START,qs)>0;
+    }
+    function keepBreakAnchor(br,p){
+        if(br.id){const a=$("span");a.id=br.id;p.appendChild(a);}
+        br.remove();
+    }
+    function wrapInlineRuns(parent,range=null){
+        const groups=[];let nodes=[];
+        function finish(){
+            if(nodes.some(n=>n.nodeType===Node.ELEMENT_NODE||n.nodeType===Node.TEXT_NODE&&n.data.trim())&&
+               nodes.some(n=>rangeHits(range,n)))groups.push(nodes);
+            nodes=[];
+        }
+        for(const n of Array.from(parent.childNodes)){
+            if(n.nodeType===Node.ELEMENT_NODE&&(n.namespaceURI===XHTML&&structuralChildren.has(n.localName))){finish();continue;}
+            nodes.push(n);if(n.localName==="br")finish();
+        }
+        finish();const made=[];
+        for(const group of groups){
+            const p=$("p");parent.insertBefore(p,group[0]);
+            for(const n of group){if(n.localName==="br")keepBreakAnchor(n,p);else p.appendChild(n);}
+            if(!p.textContent.trim()&&!p.querySelector("img,svg,math,br,object"))p.appendChild($("br"));
+            made.push(p);
+        }
+        return made;
+    }
+    function splitParagraphBreaks(p){
+        if(!Array.from(p.children).some(n=>n.localName==="br"))return [];
+        // A solitary trailing placeholder br is not a second paragraph.
+        if(p.childNodes.length===1&&p.firstChild.localName==="br")return [];
+        const parts=[];let part=p.cloneNode(false);
+        for(const n of Array.from(p.childNodes)){
+            if(n.localName==="br"){
+                keepBreakAnchor(n,part);
+                if(!part.childNodes.length)part.appendChild($("br"));
+                parts.push(part);part=p.cloneNode(false);part.removeAttribute("id");
+            }else part.appendChild(n);
+        }
+        if(part.childNodes.length||!parts.length)parts.push(part);
+        p.replaceWith(...parts);return parts;
+    }
+    function selectedListItems(){
+        const range=cursorRange()||savedRange;if(!range)return [];
+        if(range.collapsed){const item=elementAtCaret()?.closest("li");return item?[item]:[];}
+        const items=new Set();
+        for(const b of selectedBlocks()){const item=b.closest("li");if(item)items.add(item);}
+        for(const part of selectedTextParts(range)){const item=part.n.parentElement.closest("li");if(item)items.add(item);}
+        return Array.from(items).filter(li=>li.parentElement?.matches("ol,ul"));
+    }
+    function preserveId(id,node){
+        if(!id||!node)return;
+        if(node.nodeType===Node.ELEMENT_NODE&&!node.id&&node.localName==="p")node.id=id;
+        else{
+            const anchor=$("span");anchor.id=id;
+            if(node.localName==="p")node.prepend(anchor);else node.before(anchor);
+        }
+    }
+    function unlistItems(items){
+        const groups=new Map();
+        for(const li of items){const parent=li.parentElement;if(!parent?.matches("ul,ol"))continue;if(!groups.has(parent))groups.set(parent,new Set());groups.get(parent).add(li);}
+        const depth=e=>{let n=0;while(e.parentElement){++n;e=e.parentElement;}return n;};
+        const made=[];
+        for(const [list,chosen] of Array.from(groups).sort((a,b)=>depth(b[0])-depth(a[0]))){
+            if(!body.contains(list))continue;
+            const children=Array.from(list.childNodes),all=Array.from(list.children).filter(n=>n.localName==="li"),ordered=list.localName==="ol";
+            const step=list.hasAttribute("reversed")?-1:1;
+            let number=list.hasAttribute("start")?list.start:step<0?all.length:1;
+            const numbers=new Map();for(const li of all){if(li.hasAttribute("value"))number=li.value;numbers.set(li,number);number+=step;}
+            const output=document.createDocumentFragment();let remaining=null,firstOutput=null;
+            for(const n of children){
+                if(n.nodeType!==Node.ELEMENT_NODE||n.localName!=="li"){
+                    if(n.nodeType!==Node.TEXT_NODE||n.data.trim())(remaining||output).appendChild(n);
+                    continue;
+                }
+                if(!chosen.has(n)){
+                    if(!remaining){remaining=list.cloneNode(false);remaining.removeAttribute("id");if(ordered)remaining.setAttribute("start",String(numbers.get(n)));output.appendChild(remaining);firstOutput||=remaining;}
+                    remaining.appendChild(n);continue;
+                }
+                remaining=null;wrapInlineRuns(n);
+                if(!n.children.length){const p=$("p");p.appendChild($("br"));n.appendChild(p);}
+                const first=n.firstElementChild;
+                for(const attr of Array.from(n.attributes)){
+                    if(attr.localName==="value"||attr.localName==="id")continue;
+                    if(first&&!first.hasAttributeNS(attr.namespaceURI,attr.localName))first.setAttributeNS(attr.namespaceURI,attr.name,attr.value);
+                }
+                // Resolve the ID before detaching the li, and keep nested lists
+                // as blocks rather than nesting them inside a paragraph.
+                if(n.id)preserveId(n.id,first);
+                for(const child of Array.from(n.childNodes)){
+                    if(child.nodeType===Node.ELEMENT_NODE){firstOutput||=child;if(child.localName==="p")made.push(child);}
+                    output.appendChild(child);
+                }
+                n.remove();
+            }
+            if(list.id&&firstOutput){
+                if(firstOutput.matches("ol,ul")&&!firstOutput.id)firstOutput.id=list.id;
+                else preserveId(list.id,firstOutput);
+            }
+            list.replaceWith(output);
+        }
+        return made.filter(p=>body.contains(p));
+    }
+    function selectParagraphs(paragraphs){
+        if(!paragraphs.length)return;
+        paragraphs.sort((a,b)=>a===b?0:a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING?-1:1);
+        const r=document.createRange();r.setStart(paragraphs[0],0);r.setEnd(paragraphs.at(-1),paragraphs.at(-1).childNodes.length);selectRange(r);
+    }
+    function paragraphsFromSelection(range=cursorRange()||savedRange,scope=body){
+        if(!range)return 0;
+        const items=selectedListItems().filter(li=>scope.contains(li));
+        if(items.length){const p=unlistItems(items);selectParagraphs(p);return p.length;}
+        const made=[];
+        const paragraphs=Array.from(scope.querySelectorAll("p")).filter(p=>rangeHits(range,p)&&!p.closest("pre"));
+        for(const p of paragraphs)made.push(...splitParagraphBreaks(p));
+        if(made.length){selectParagraphs(made);return made.length;}
+        // Range can shift as paragraphs are split. Only wrap bare inline runs
+        // in eligible containers; do not recast captions/tables/headings.
+        const containers=[scope,...scope.querySelectorAll(paragraphContainers)].filter(e=>e.matches(paragraphContainers)&&!e.closest("pre")&&
+            (e===scope||rangeHits(range,e)));
+        for(const e of containers)if(body.contains(e))made.push(...wrapInlineRuns(e,range));
+        selectParagraphs(made);return made.length;
+    }
     function makeList(ordered,marker=null){
         const name=ordered?"insertOrderedList":"insertUnorderedList",tag=ordered?"ol":"ul";
         const blocks=selectedBlocks(),was=document.queryCommandState(name);
         if(marker!==null&&!(marker in markerStyles))throw new Error("Неизвестный маркер.");
+        const items=selectedListItems();
+        if(marker===null&&items.length&&items.every(li=>li.parentElement.localName===tag)&&
+            (was||blocks.length&&blocks.every(b=>b.closest("li")&&items.includes(b.closest("li"))))){
+            selectParagraphs(unlistItems(items));return;
+        }
         if(!was||marker!==null){
             // Chromium's native list conversion synthesizes font-family spans to
             // preserve appearance. Use XHTML paragraphs inside list items instead.
@@ -971,6 +1116,92 @@
             first=next;
         }
         return count;
+    }
+    let paragraphReview=null;
+    function reviewCandidate(a,b){
+        return a&&b&&body.contains(a)&&body.contains(b)&&a.localName==="p"&&b.localName==="p"&&a.nextElementSibling===b&&
+            !a.closest(".bf-navigation,pre")&&!b.closest(".bf-navigation,pre")&&!a.querySelector("img,svg,table,hr")&&!b.querySelector("img,svg,table,hr")&&
+            /[\p{L}\p{N},]$/u.test(a.textContent.trim())&&/^\p{Ll}/u.test(b.textContent.trim());
+    }
+    function reviewParagraphs(operation){
+        if(operation==="start"){
+            restoreSelection();flush();
+            const r=cursorRange(),selected=r&&!r.collapsed?new Set(selectedBlocks()):null;
+            const pairs=Array.from(body.querySelectorAll("p")).filter(a=>(!selected||selected.has(a)&&selected.has(a.nextElementSibling))&&reviewCandidate(a,a.nextElementSibling)).map(a=>[a,a.nextElementSibling]);
+            paragraphReview={pairs,pos:0,count:0,total:pairs.length};
+        }
+        const state=paragraphReview;if(!state)return {ok:false,error:"Сеанс проверки завершён."};
+        const clean=()=>{state.pairs=state.pairs.filter(([a,b])=>reviewCandidate(a,b));state.pos=Math.max(0,state.pos);};
+        function join(){
+            const [a,b]=state.pairs[state.pos]||[];
+            if(!reviewCandidate(a,b))return false;
+            flush();if(!/\s$/.test(a.textContent))a.appendChild(document.createTextNode(" "));
+            if(joinBlocks(a,b)){++state.count;for(const pair of state.pairs)if(pair[0]===b)pair[0]=a;state.pairs.splice(state.pos,1);flush();return true;}
+            return false;
+        }
+        clean();
+        if(operation==="previous")state.pos=Math.max(0,state.pos-1);
+        else if(operation==="next")state.pos++;
+        else if(operation==="join")join();
+        else if(operation==="all"){
+            // Apply all remaining candidates, including ones skipped earlier.
+            state.pos=0;while(state.pos<state.pairs.length){if(!join())state.pos++;clean();}
+        }
+        clean();
+        if(operation==="stop"||state.pos>=state.pairs.length){
+            const result={ok:true,done:true,count:state.count,total:state.total};paragraphReview=null;return result;
+        }
+        const [a,b]=state.pairs[state.pos],r=document.createRange();
+        r.setStart(a,0);r.setEnd(b,b.childNodes.length);selectRange(r);a.scrollIntoView({block:"center",behavior:"instant"});
+        return {ok:true,done:false,count:state.count,total:state.total,index:state.pos+1,remaining:state.pairs.length,previous:state.pos>0,first:a.textContent.trim(),second:b.textContent.trim()};
+    }
+    // Minimal compatibility adapter for trusted local scripts that use the
+    // conventional FBE Run() entry and message/undo helpers. MSHTML TextRange,
+    // ActiveX and legacy HTML dialog files are deliberately not emulated.
+    function runLocalScript(source){
+        if(composing)return {ok:false,error:"Завершите ввод текста."};
+        restoreSelection();flush();
+        const before=history.slice(),at=index;let modalResult=1,status="";
+        const alertBox=message=>{window.alert(String(message));modalResult=1;};
+        const ask=message=>{const yes=window.confirm(String(message));modalResult=yes?6:7;return yes;};
+        const input=(message,value)=>{const answer=window.prompt(String(message),String(value??""));modalResult=answer===null?2:1;return answer;};
+        const fail=name=>{throw new Error("API FBE «"+name+"» требует адаптации для XHTML / Qt WebEngine.");};
+        const external=new Proxy({
+            BeginUndoUnit(){},EndUndoUnit(){},GetNBSP:()=>"\u00a0",MsgBox:alertBox,AskYesNo:ask,
+            InputBox:(message,title,value)=>input(message,value)??"",GetModalResult:()=>modalResult,
+            SetStatusBarText:message=>{status=String(message);}
+        },{get(o,k){if(k in o)return o[k];return ()=>fail(String(k));}});
+        const doc=new Proxy(document,{get(o,k){
+            if(k==="getElementById")return id=>o.getElementById(id)||(id==="fbw_body"?body:null);
+            if(k==="createElement")return name=>o.createElementNS(XHTML,String(name).toLowerCase());
+            if(k==="selection")return {createRange:()=>fail("document.selection.createRange (MSHTML TextRange)")};
+            const v=Reflect.get(o,k,o);return typeof v==="function"?v.bind(o):v;
+        }});
+        const wf=new Proxy(window,{get(o,k){
+            if(k==="document")return doc;if(k==="external")return external;
+            if(k==="showModalDialog"||k==="showModelessDialog"||k==="ActiveXObject")return ()=>fail(String(k));
+            if(k==="window"||k==="self")return wf;
+            const v=Reflect.get(o,k,o);return typeof v==="function"?v.bind(o):v;
+        }});
+        const previousRemove=Object.getOwnPropertyDescriptor(Node.prototype,"removeNode");
+        try{
+            if(!previousRemove)Object.defineProperty(Node.prototype,"removeNode",{configurable:true,value:function(deep){
+                if(!this.parentNode)return this;if(deep===false&&this.nodeType===Node.ELEMENT_NODE)unwrap(this);else this.remove();return this;
+            }});
+            const result=new Function("document","window","BookForge","MsgBox","AskYesNo","InputBox","alert","confirm","prompt","showModalDialog","ActiveXObject","IDOK","IDCANCEL","IDYES","IDNO",
+                String(source)+"\n;return typeof Run === 'function' ? Run() : undefined;")(
+                doc,wf,globalThis.BookForge,alertBox,ask,(message,value,result)=>{const answer=input(message,value);if(result)result.$=answer??"";return modalResult;},
+                alertBox,ask,input,()=>fail("showModalDialog"),()=>fail("ActiveXObject"),1,2,6,7);
+            if(result&&typeof result.then==="function")throw new Error("Асинхронные Run() пока не поддерживаются.");
+            // Collapse the script's DOM operations into one undo step.
+            history=before;index=at;flush();
+            return {ok:true,status};
+        }catch(e){
+            history=before;index=at;clearCellSelection();selectedImage=null;selectedRule=null;applyHistory(history[index]);++revision;
+            return {ok:false,error:String(e.message||e)};
+        }finally{
+            if(!previousRemove)delete Node.prototype.removeNode;
+        }
     }
     function wordRange(){
         const r=cursorRange()||savedRange;if(!r||!r.collapsed)return r;
@@ -1358,6 +1589,7 @@
                 tableEdit(name.slice(6), value);
             }
             else if(/^justify(Left|Center|Right|Full)$/.test(name)&&cellAtCaret())alignCell(cellAtCaret(),["textAlign",{justifyLeft:"left",justifyCenter:"center",justifyRight:"right",justifyFull:"justify"}[name]]);
+            else if(name==="paragraphize"){const count=paragraphsFromSelection();flush();return {ok:true,count,message:"Создано абзацев: "+count};}
             else if(name==="formatBlock")formatBlocks(String(value));
             else if(name==="insertOrderedList")makeList(true);
             else if(name==="insertUnorderedList")makeList(false);
@@ -1451,7 +1683,10 @@
         command,
         selectedText:()=>String(window.getSelection()||""),
         installNavigation,
-        runScript:source=>{try{restoreSelection();flush();new Function("document","BookForge",String(source))(document,globalThis.BookForge);flush();return {ok:true};}catch(e){flush();return {ok:false,error:String(e.message||e)};}},
+        runScript:runLocalScript,
+        reviewParagraphs,
+        dialog:Object.freeze({message:message=>window.alert(String(message)),confirm:message=>window.confirm(String(message)),
+            input:(message,value="")=>window.prompt(String(message),String(value))}),
 
         capture: exportDocument,
         formatSource,

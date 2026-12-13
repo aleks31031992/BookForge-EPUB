@@ -1,5 +1,5 @@
 #define AppName "BookForge EPUB"
-#define AppVersion "0.6.2"
+#define AppVersion "0.6.3"
 
 [Setup]
 AppId={{2F97C2D6-5B0A-4E4C-8E8C-5D00F45D6CB8}

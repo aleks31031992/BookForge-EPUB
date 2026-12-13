@@ -30,7 +30,8 @@ void draw(QPainter &p,const QString &id,QColor ink) {
     if(id=="undo"||id=="redo"){
         if(id=="redo"){p.translate(24,0);p.scale(-1,1);}
         path({{9,5},{4,10},{9,15}}); QPainterPath curve;curve.moveTo(4,10);curve.lineTo(14,10);curve.cubicTo(21,10,21,19,15,19);p.drawPath(curve);
-    } else if(id=="bold")text("B",16,true);
+    } else if(id=="paragraphize")text(QString::fromUtf8("¶"),18,true);
+    else if(id=="bold")text("B",16,true);
     else if(id=="italic")text("I",17,false,true);
     else if(id=="underline"){text("U");line(7,20,17,20);}
     else if(id=="strikeThrough"){text("S");line(5,12,19,12);}

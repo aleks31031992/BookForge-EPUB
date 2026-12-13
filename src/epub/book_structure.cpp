@@ -467,14 +467,14 @@ QHash<QString,QByteArray> navigation(const EpubBook &book,const std::function<QB
     auto block=[](QDomDocument &d){auto div=d.createElementNS(xhtmlNs,"div");div.setAttribute("class","bf-navigation");div.setAttribute("data-bf-navigation","1");return div;};
     if(rootId.isEmpty()){
         rootPath=order.first();auto &d=docs[rootPath];rootId=uniqueAnchor(d.documentElement(),"navigation");auto div=block(d);div.setAttribute("id",rootId);
-        auto ul=d.createElementNS(xhtmlNs,"ul");for(const auto &h:headings)if(h.parent<0){auto li=d.createElementNS(xhtmlNs,"li");makeLink(d,li,relativeUrl(rootPath,h.path,h.id),QString::fromUtf8("→ ")+h.text);ul.appendChild(li);}
-        div.appendChild(ul);auto b=body(d);b.insertBefore(div,b.firstChild());changed.insert(rootPath);
+        for(const auto &h:headings)if(h.parent<0){auto p=d.createElementNS(xhtmlNs,"p");makeLink(d,p,relativeUrl(rootPath,h.path,h.id),QString::fromUtf8("→ ")+h.text);div.appendChild(p);}
+        auto b=body(d);b.insertBefore(div,b.firstChild());changed.insert(rootPath);
     }
     for(const auto &h:headings){
         auto &d=docs[h.path];auto div=block(d),p=d.createElementNS(xhtmlNs,"p");
         const QString up=h.parent<0?relativeUrl(h.path,rootPath,rootId):relativeUrl(h.path,headings[h.parent].path,headings[h.parent].id);
         makeLink(d,p,up,QString::fromUtf8("↑ Наверх"));div.appendChild(p);
-        if(!h.children.isEmpty()){auto ul=d.createElementNS(xhtmlNs,"ul");for(int i:h.children){const auto &child=headings[i];auto li=d.createElementNS(xhtmlNs,"li");makeLink(d,li,relativeUrl(h.path,child.path,child.id),QString::fromUtf8("→ ")+child.text);ul.appendChild(li);}div.appendChild(ul);}
+        for(int i:h.children){const auto &child=headings[i];auto p=d.createElementNS(xhtmlNs,"p");makeLink(d,p,relativeUrl(h.path,child.path,child.id),QString::fromUtf8("→ ")+child.text);div.appendChild(p);}
         h.element.parentNode().insertAfter(div,h.element);changed.insert(h.path);
     }
     for(const auto &path:changed){const auto bytes=xml(docs[path]);if(bytes!=originals[path])result[path]=bytes;}
