@@ -198,6 +198,8 @@ int main(int argc, char **argv) {
         require(eval(*page,"document.getElementById('formula').localName==='h1'&&!document.querySelector('h1 h2')").toBool(),"Heading change created nesting");
         run(*page,"BookForge.command('undo')");
         run(*page,"BookForge.command('undo')");
+        require(eval(*page,"BookForge.selectSourceTarget({path:[0,1],tag:'p'})&&getSelection().toString()==='A bold word 42'").toBool(),"Source to visual path mapping failed");
+        require(eval(*page,"BookForge.sourceTarget().path.join(',')==='0,1'").toBool(),"Visual to source path mapping failed");
         const auto hit=matches.first();
         require(eval(*page,QString("BookForge.selectSearch(%1,%2,%3,'bold word 42')").arg(hit.segment).arg(hit.offset).arg(hit.length)).toBool(),"Visual search selection mapping failed");
         require(eval(*page,"getSelection().toString()").toString()=="bold word 42","Visual regex selection does not span inline formatting");
@@ -227,6 +229,10 @@ int main(int argc, char **argv) {
         require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].localName==='th'&&r.cells[0].localName==='td'&&r.cells[1].localName==='td')&&BookForge.state().selectedCells===3)JS").toBool(),"Header conversion did not preserve selected column");
         run(*page,"BookForge.command('table:makeData')");
         require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].localName==='td')&&BookForge.state().selectedCells===3)JS").toBool(),"TD conversion did not preserve selected column");
+        run(*page,"BookForge.command('table:alignBottom')");
+        require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].style.verticalAlign==='bottom'&&r.cells[0].style.verticalAlign!=='bottom'))JS").toBool(),"Vertical alignment spilled outside selection");
+        run(*page,"BookForge.command('table:alignCenter')");
+        require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].style.textAlign==='center'))JS").toBool(),"Horizontal cell alignment failed");
         run(*page,"BookForge.command('table:cellColor','#112233')");
         require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].style.backgroundColor==='rgb(17, 34, 51)' && r.cells[0].style.backgroundColor!=='rgb(17, 34, 51)' && r.cells[1].style.backgroundColor!=='rgb(17, 34, 51)'))JS").toBool(),"Column format spilled outside selected cells");
         // A second compatible table is inserted into the fixture DOM, then merged visually.
@@ -297,6 +303,9 @@ int main(int argc, char **argv) {
             scope->setCurrentIndex(0);
             dock->show();
             waitFor([&]{return code->toPlainText().contains("NAD+");},"Source dock did not show current XHTML");
+            web->setFocus();
+            require(eval(*workspacePage,"BookForge.jumpTo('cross')").toBool(),"Workspace selection for source sync failed");
+            waitFor([&]{return code->textCursor().selectedText().contains("id=\"cross\"");},"Visual selection did not highlight source element");
             edit->click();
             waitFor([&]{return !code->isReadOnly();},"Source editor not enabled");
             auto *mode=window.findChild<QComboBox*>("searchMode");auto *replacement=window.findChild<QLineEdit*>("searchReplacement");

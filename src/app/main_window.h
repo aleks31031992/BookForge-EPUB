@@ -88,6 +88,15 @@ private:
     void updateSourceFromDisk();
     void setSourceText(const QString &text);
     void syncSource(int revision, bool dirty);
+    void highlightSourceTarget();
+    void syncVisualFromSource();
+    void rebuildSourceMap();
+    QVariantMap sourceElementAtCursor();
+    struct SourceLocation { QVariantList path; QString tag; int start=0,end=0; };
+    QList<SourceLocation> sourceLocations_;
+    QString sourceMapText_;
+    QVariantMap visualSourceTarget_,lastSourceTarget_,pendingSourceElement_;
+    QCheckBox *syncPositions_ = nullptr;
     void beginSourceEdit();
     void endSourceEdit(bool apply);
     void showSettings();

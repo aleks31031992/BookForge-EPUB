@@ -63,8 +63,10 @@ void draw(QPainter &p,const QString &id,QColor ink) {
         if(id=="table:mergeRight")arrow(5,12,12,0);
         else if(id=="table:mergeDown")arrow(12,7,0,10);
         else{line(12,5,12,19);arrow(11,12,-5,0);arrow(13,12,5,0);}
-    } else if(id=="table:header"){grid();p.fillRect(QRectF(4,6,16,5),ink);}
+    } else if(id=="table:joinPrevious"||id=="table:joinNext"){rect(3,3,18,7);rect(3,14,18,7);line(12,3,12,10);line(12,14,12,21);arrow(17,id=="table:joinPrevious"?16:7,0,id=="table:joinPrevious"?-5:5);}
+    else if(id=="table:header"){grid();p.fillRect(QRectF(4,6,16,5),ink);}
     else if(id=="table:makeHeader"||id=="table:makeData"){rect(2,5,20,14);text(id=="table:makeHeader"?"TH":"TD",10,true);}
+    else if(id.startsWith("table:align")){rect(3,3,18,18);int y=id.endsWith("Top")?6:id.endsWith("Bottom")?14:10;int x=id.endsWith("Left")?6:id.endsWith("Right")?11:8;line(x,y,x+7,y);line(x,y+3,x+7,y+3);}
     else if(id=="table:cellColor"){grid();p.fillRect(QRectF(4,13,7,5),QColor("#4ca3d8"));}
     else if(id=="table:delete"){grid();line(5,4,19,20);line(19,4,5,20);}
     else if(id=="source"){path({{8,7},{3,12},{8,17}});path({{16,7},{21,12},{16,17}});line(14,5,10,19);}

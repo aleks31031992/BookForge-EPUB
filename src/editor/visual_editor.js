@@ -425,6 +425,11 @@
         else if(!next.hasAttribute("scope")&&cell.parentElement.rowIndex===0)next.setAttribute("scope","col");
         next.append(...Array.from(cell.childNodes));cell.replaceWith(next);return next;
     }
+    const cellAlignment={"table:alignTop":["verticalAlign","top"],"table:alignMiddle":["verticalAlign","middle"],"table:alignBottom":["verticalAlign","bottom"],"table:alignLeft":["textAlign","left"],"table:alignCenter":["textAlign","center"],"table:alignRight":["textAlign","right"]};
+    function alignCell(cell,setting){
+        const [property,value]=setting;cell.style[property]=value;
+        if(property==="textAlign")for(const b of cell.querySelectorAll("p,h1,h2,h3,h4,h5,h6,div,li,blockquote"))if(b.closest("td,th")===cell)b.style.textAlign=value;
+    }
     function selectedCellsCommand(name,value) {
         const selected=cellSelection;
         const cellStyles={"table:cellColor":"backgroundColor","table:cellAlign":"verticalAlign",
@@ -435,7 +440,8 @@
             for(const cell of selected.cells)convertCell(cell,tag);
             const model=gridFor(table);selectCells(model.grid[top][left],model.grid[bottom][right]);return true;
         }
-        if(name==="fontSizeCss"){for(const c of selected.cells)c.style.fontSize=String(value);}
+        if(cellAlignment[name]){for(const c of selected.cells)alignCell(c,cellAlignment[name]);}
+        else if(name==="fontSizeCss"){for(const c of selected.cells)c.style.fontSize=String(value);}
         else if(cellStyles[name]) {
             for(const c of selected.cells) {
                 c.style[cellStyles[name]]=(name==="table:cellPadding"||name==="table:cellBorder")?value+"px":value;
@@ -513,6 +519,7 @@
         const cell = cellAtCaret();
         if (!cell) throw new Error("Установите курсор в ячейку таблицы.");
         const table = cell.closest("table");
+        if(cellAlignment["table:"+action]){alignCell(cell,cellAlignment["table:"+action]);return;}
         if(action==="joinNext"||action==="joinPrevious"){joinTables(table,action==="joinPrevious");return;}
         if (action === "delete") {
             const p = $("p"); p.appendChild($("br"));
@@ -885,6 +892,25 @@
         const e=a[0].parentElement;if(e)e.scrollIntoView({block:"center",behavior:"instant"});
         return true;
     }
+    function sourceTarget(){
+        const r=cursorRange()||savedRange;
+        let e=currentImage()||ruleAtCaret()||cellSelection?.start||elementAtCaret();
+        if(!e||e===body||!body.contains(e))return {};
+        if(r&&!r.collapsed&&r.startContainer===r.endContainer&&r.startContainer.nodeType===Node.ELEMENT_NODE&&r.endOffset===r.startOffset+1){
+            const child=r.startContainer.childNodes[r.startOffset];if(child?.nodeType===Node.ELEMENT_NODE)e=child;
+        }
+        const path=[];for(let n=e;n!==body;n=n.parentElement)path.unshift(Array.from(n.parentElement.children).indexOf(n));
+        return {path,tag:e.localName};
+    }
+    function selectSourceTarget(target){
+        if(!target||!Array.isArray(target.path))return false;
+        let e=body;for(const index of target.path){e=e.children[index];if(!e)return false;}
+        if(e.localName!==target.tag)return false;
+        clearCellSelection();selectedImage=e.localName==="img"?e:null;selectedRule=e.localName==="hr"?e:null;
+        const range=document.createRange();
+        if(e!==body&&["img","hr","svg","table"].includes(e.localName))range.selectNode(e);else range.selectNodeContents(e);
+        selectRange(range);e.scrollIntoView({block:"center",behavior:"instant"});return true;
+    }
     let contextElement=null;
     function prepareContext(x,y){
         const hit=document.elementFromPoint(x,y);if(!hit||!body.contains(hit))return {};
@@ -1008,6 +1034,8 @@
         selectSearch,
         splitLocation,
         prepareContext,
+        selectSourceTarget,
+        sourceTarget,
         bookmark,
         restoreBookmark,
         takeCopy: () => { const value=pendingCopy; pendingCopy=null; return value; },
@@ -1019,6 +1047,7 @@
             link: pendingLink,
             rule: Boolean(ruleAtCaret()),
             image:imageProperties(),
+            sourceTarget:sourceTarget(),
             fontFamily:getComputedStyle(elementAtCaret()||body).fontFamily,
             fontSize:getComputedStyle(elementAtCaret()||body).fontSize,
             selectedCells: cellSelection ? cellSelection.cells.size : 0,

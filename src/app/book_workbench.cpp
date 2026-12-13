@@ -30,6 +30,11 @@
 #include <QStatusBar>
 #include <QAction>
 #include <QMenu>
+#include <QXmlStreamReader>
+#include <QPlainTextEdit>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QCheckBox>
 #include <QWebEngineView>
 #include <stdexcept>
 
@@ -122,6 +127,7 @@ void MainWindow::insertPicture(){
     });
 }
 void MainWindow::applyPendingChapterActions(){
+    if(!pendingSourceElement_.isEmpty()){const auto a=args({pendingSourceElement_});pendingSourceElement_.clear();page_->runJavaScript("BookForge.selectSourceTarget(..."+a+")",world);}
     if(pendingHeading_>=0){const int i=pendingHeading_;pendingHeading_=-1;page_->runJavaScript(QString("BookForge.jumpHeading(%1)").arg(i),world);}
     if(!pendingImage_.isEmpty()){
         const auto a=args({pendingBookmark_,pendingImage_});pendingImage_.clear();pendingBookmark_.clear();
@@ -171,6 +177,7 @@ void MainWindow::showElementMenu(const QPoint &position){
             menu.addSection(self->tr("Таблица · ячеек: %1").arg(qMax(1,m.value("cells").toInt())));
             direct(&menu,self->tr("Заголовочные ячейки (th)"),"table:makeHeader");direct(&menu,self->tr("Обычные ячейки (td)"),"table:makeData");
             auto *rows=menu.addMenu(self->tr("Строки и столбцы"));for(const auto &id:QStringList{"table:rowBefore","table:rowAfter","table:rowDelete","table:colBefore","table:colAfter","table:colDelete"})from(rows,id);
+            auto *align=menu.addMenu(self->tr("Выравнивание ячеек"));for(const auto &id:QStringList{"table:alignLeft","table:alignCenter","table:alignRight","table:alignTop","table:alignMiddle","table:alignBottom"})from(align,id);
             auto *cells=menu.addMenu(self->tr("Ячейки"));for(const auto &id:QStringList{"table:mergeRight","table:mergeDown","table:split","table:cellColor","table:cellPadding","table:cellBorder"})from(cells,id);
             from(&menu,"table:joinPrevious");from(&menu,"table:joinNext");from(&menu,"table:delete");menu.addSeparator();
         }
@@ -203,4 +210,44 @@ void MainWindow::showElementMenu(const QPoint &position){
         }
         menu.exec(screen);
     });
+}
+
+void MainWindow::rebuildSourceMap(){
+    const auto text=source_->toPlainText();
+    if(text==sourceMapText_&&!sourceLocations_.isEmpty())return;
+    sourceMapText_=text;sourceLocations_.clear();QXmlStreamReader xml(text);
+    struct Frame {QVariantList path;int children=0,index=-1;bool inBody=false;};
+    QList<Frame> stack;
+    while(!xml.atEnd()){
+        const auto token=xml.readNext();
+        if(token==QXmlStreamReader::StartElement){
+            Frame frame;
+            if(!stack.isEmpty()){auto &parent=stack.last();const int child=parent.children++;if(parent.inBody){frame.inBody=true;frame.path=parent.path;frame.path.append(child);}}
+            if(xml.name()==QStringLiteral("body")&&xml.namespaceUri()==QStringLiteral("http://www.w3.org/1999/xhtml")&&!frame.inBody){frame.inBody=true;frame.path.clear();}
+            if(frame.inBody){const int end=int(qBound<qint64>(0,xml.characterOffset(),text.size()));const int start=text.lastIndexOf('<',qMax(0,end-1));frame.index=int(sourceLocations_.size());sourceLocations_.append({frame.path,xml.name().toString(),qMax(0,start),end});}
+            stack.append(frame);
+        }else if(token==QXmlStreamReader::EndElement&&!stack.isEmpty()){
+            const auto frame=stack.takeLast();if(frame.index>=0)sourceLocations_[frame.index].end=int(qBound<qint64>(0,xml.characterOffset(),text.size()));
+        }
+    }
+    if(xml.hasError())sourceLocations_.clear();
+}
+QVariantMap MainWindow::sourceElementAtCursor(){
+    if(sourceType_!="application/xhtml+xml")return {};
+    rebuildSourceMap();const int pos=source_->textCursor().selectionStart();const SourceLocation *best=nullptr;
+    for(const auto &location:sourceLocations_)if(location.start<=pos&&pos<location.end&&(!best||location.path.size()>best->path.size()))best=&location;
+    if(!best)return {};return {{"path",best->path},{"tag",best->tag}};
+}
+void MainWindow::highlightSourceTarget(){
+    if(!syncPositions_||!syncPositions_->isChecked()||!sourceDock_->isVisible()||sourceEditing_||busy_||sourcePending_||source_->hasFocus()||visualSourceTarget_.isEmpty()||visualSourceTarget_==lastSourceTarget_)return;
+    rebuildSourceMap();const auto path=visualSourceTarget_.value("path").toList();const auto tag=visualSourceTarget_.value("tag").toString();
+    for(const auto &location:sourceLocations_)if(location.path==path&&location.tag==tag&&location.tag!="body"&&location.end>location.start){
+        QSignalBlocker b(source_);QTextCursor cursor(source_->document());cursor.setPosition(location.start);cursor.setPosition(location.end,QTextCursor::KeepAnchor);source_->setTextCursor(cursor);source_->centerCursor();lastSourceTarget_=visualSourceTarget_;break;
+    }
+}
+void MainWindow::syncVisualFromSource(){
+    if(!syncPositions_||!syncPositions_->isChecked()||!source_->hasFocus()||!ready_||busy_||sourcePending_||sourceType_!="application/xhtml+xml"||(sourceEditing_&&source_->document()->isModified()))return;
+    const auto target=sourceElementAtCursor();if(target.isEmpty()||target==lastSourceTarget_)return;
+    lastSourceTarget_=target;visualSourceTarget_=target;
+    page_->runJavaScript("BookForge.selectSourceTarget(..."+args({target})+")",world);
 }

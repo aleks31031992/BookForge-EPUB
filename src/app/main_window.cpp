@@ -291,7 +291,7 @@ void MainWindow::buildActions() {
         if(id=="table:insert"||id=="table:delete")return tableGeneral;
         if(id.startsWith("table:row"))return rowGroup;
         if(id.startsWith("table:col"))return columnGroup;
-        if(id=="table:cellColor")return tableStyle;
+        if(id=="table:cellColor"||id.startsWith("table:align"))return tableStyle;
         if(id.startsWith("table:"))return cellGroup;
         return insertGroup;
     };
@@ -436,11 +436,9 @@ void MainWindow::buildActions() {
     add("table:makeHeader", tr("TH"), tr("Сделать выделенные ячейки заголовочными (th)"), tableBar_, tableMenu);
     add("table:makeData", tr("TD"), tr("Сделать выделенные ячейки обычными (td)"), tableBar_, tableMenu);
     color("table:cellColor", tr("Фон ячейки"), tr("Цвет фона текущей ячейки"), tableBar_, tableMenu);
-    auto *align = new QComboBox(tableBar_);
-    align->addItem(tr("Верх"), "top"); align->addItem(tr("Центр"), "middle"); align->addItem(tr("Низ"), "bottom");
-    align->setToolTip(tr("Вертикальное выравнивание ячейки"));
-    tableStyle->addWidget(align);
-    connect(align, &QComboBox::activated, this, [this,align](int i) { command("table:cellAlign", align->itemData(i)); });
+    auto *cellAlignmentMenu=tableMenu->addMenu(tr("Выравнивание ячеек"));
+    for(const auto &pair: QList<QPair<QString,QString>>{{"table:alignLeft",tr("По левому краю")},{"table:alignCenter",tr("По центру горизонтально")},{"table:alignRight",tr("По правому краю")},{"table:alignTop",tr("По верхнему краю")},{"table:alignMiddle",tr("По центру вертикально")},{"table:alignBottom",tr("По нижнему краю")}})
+        add(pair.first,pair.second,pair.second,tableBar_,cellAlignmentMenu);
     auto *cellProperties = tableMenu->addMenu(tr("Свойства таблицы и ячейки"));
     numericStyle(cellProperties,"table:cellPadding",tr("Внутренний отступ ячейки (px)"),4,0,50,0,"%numeric");
     numericStyle(cellProperties,"table:cellBorder",tr("Толщина границы (px)"),1,0,10,0,"%numeric");
@@ -516,7 +514,7 @@ void MainWindow::openBook(const QString &path) {
         handler_->setBook(snapshot_, book_);
         refreshStyles();
         {QSignalBlocker tabs(fileTabs_);while(fileTabs_->count())fileTabs_->removeTab(0);}
-        outlineCache_.clear();outlineCacheDraft_.clear();pendingHeading_=-1;pendingImage_.clear();pendingBookmark_.clear();
+        outlineCache_.clear();outlineCacheDraft_.clear();pendingHeading_=-1;pendingImage_.clear();pendingBookmark_.clear();pendingSourceElement_.clear();
         setWindowTitle(QFileInfo(path).fileName()+" — BookForge EPUB[*]");
         rebuildBookTree();
     } catch (const std::exception &e) { showError(QString::fromUtf8(e.what())); }
@@ -562,6 +560,7 @@ void MainWindow::chooseResource(QTreeWidgetItem *item) {
 void MainWindow::loadResource(QTreeWidgetItem *item) {
     ++generation_; pollPending_ = false; sourcePending_=false; sourceRevision_=-1; outlineRevision_=-1;
     sourcePath_.clear(); sourceType_.clear(); sourceWritable_=false; sourceEditing_=false;
+    visualSourceTarget_.clear();lastSourceTarget_.clear();sourceLocations_.clear();sourceMapText_.clear();
     setSourceText(QString());
     sourceStatus_->setText(tr("Выберите текстовый ресурс."));
     if(outline_) outline_->clear();
@@ -786,7 +785,9 @@ void MainWindow::pollState() {
             self->status_->setText(cells>0 ? self->tr("Выделено ячеек: %1 • %2").arg(cells).arg(self->active_) :
                 self->tr("Визуальный режим • %1").arg(self->active_));
             const int revision=state.value("revision").toInt();
+            self->visualSourceTarget_=state.value("sourceTarget").toMap();
             self->syncSource(revision,state.value("dirty").toBool());
+            self->highlightSourceTarget();
             if(self->outlineDock_ && self->outlineDock_->isVisible() && revision!=self->outlineRevision_) {
                 self->outlineRevision_=revision; self->refreshOutline();
             }
@@ -831,6 +832,10 @@ void MainWindow::buildSourceDock() {
     layout->addWidget(sourceStatus_);
     source_=new QPlainTextEdit(panel);source_->setObjectName("sourceEditor");
     source_->setReadOnly(true);
+    syncPositions_=new QCheckBox(tr("Связать выделение с визуальным редактором"),panel);syncPositions_->setChecked(QSettings().value("editor/syncPositions",true).toBool());layout->addWidget(syncPositions_);
+    connect(syncPositions_,&QCheckBox::toggled,this,[this](bool on){QSettings().setValue("editor/syncPositions",on);lastSourceTarget_.clear();if(on)highlightSourceTarget();});
+    connect(source_,&QPlainTextEdit::cursorPositionChanged,this,&MainWindow::syncVisualFromSource);
+    connect(source_,&QPlainTextEdit::selectionChanged,this,&MainWindow::syncVisualFromSource);
     source_->setLineWrapMode(QPlainTextEdit::NoWrap);
     auto font=QFontDatabase::systemFont(QFontDatabase::FixedFont);font.setPointSize(10);
     source_->setFont(font);source_->setTabStopDistance(32);
@@ -870,6 +875,7 @@ void MainWindow::setSourceText(const QString &text) {
     const auto old=source_->verticalScrollBar()->value();
     QSignalBlocker b(source_);
     source_->setPlainText(text);
+    sourceLocations_.clear();sourceMapText_.clear();lastSourceTarget_.clear();
     source_->document()->setModified(false);
     source_->verticalScrollBar()->setValue(old);
 }
@@ -902,7 +908,7 @@ void MainWindow::updateSourceFromDisk() {
 void MainWindow::syncSource(int revision,bool dirty) {
     if(!sourceDock_->isVisible()||sourceEditing_||sourcePending_||sourceRevision_==revision)return;
     sourceRevision_=revision;
-    if(!dirty) {updateSourceFromDisk();return;}
+    if(!dirty) {updateSourceFromDisk();highlightSourceTarget();return;}
     sourcePending_=true;
     const auto token=generation_;
     page_->runJavaScript("BookForge.capture()",world,[guard=QPointer<MainWindow>(this),token](const QVariant &v){
@@ -915,6 +921,7 @@ void MainWindow::syncSource(int revision,bool dirty) {
             self->setSourceText(result.value("xml").toString());
             self->sourceStatus_->setText(self->tr("%1 • текущие визуальные изменения").arg(self->sourcePath_));
         } else self->updateSourceFromDisk();
+        self->highlightSourceTarget();
     });
 }
 
@@ -941,6 +948,7 @@ void MainWindow::endSourceEdit(bool apply) {
         tr("Отменить неприменённые изменения кода?"))!=QMessageBox::Yes)return;
     if(apply && changed) {
         try {
+            if(sourceType_=="application/xhtml+xml"&&syncPositions_->isChecked())pendingSourceElement_=sourceElementAtCursor();
             QString text=source_->toPlainText();
             // The edited source is persisted in UTF-8, with a matching declaration.
             if(sourceType_=="application/xhtml+xml") {
@@ -959,7 +967,7 @@ void MainWindow::endSourceEdit(bool apply) {
             if(sourceType_=="application/xhtml+xml")EpubArchive::validateXhtml(bytes);
             drafts_.insert(sourcePath_,bytes);handler_->setDraft(sourcePath_,bytes);
             unsaved_=true;
-        } catch(const std::exception &e){showError(tr("Код не применён: %1").arg(QString::fromUtf8(e.what())));return;}
+        } catch(const std::exception &e){pendingSourceElement_.clear();showError(tr("Код не применён: %1").arg(QString::fromUtf8(e.what())));return;}
     }
     sourceEditing_=false;
     sourceDock_->setFeatures(QDockWidget::DockWidgetClosable|QDockWidget::DockWidgetMovable|QDockWidget::DockWidgetFloatable);
