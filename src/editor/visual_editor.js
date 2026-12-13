@@ -1003,6 +1003,32 @@
             return {ok:true};
         } catch (error) { return {ok:false, error:String(error.message || error)}; }
     }
+    // Insert indentation only between structural blocks. Never alter text nodes
+    // in mixed inline content, preformatted text, or xml:space="preserve".
+    function formatStructuralWhitespace(root){
+        const containers=new Set(["body","section","article","div","table","thead","tbody","tfoot","tr","colgroup","td","th","ul","ol","li","blockquote","figure"]);
+        const structural=new Set(["section","article","aside","div","table","thead","tbody","tfoot","tr","td","th","colgroup","col","caption","p","h1","h2","h3","h4","h5","h6","ul","ol","li","blockquote","pre","figure","figcaption","hr"]);
+        function visit(e,depth){
+            if(e.namespaceURI!==XHTML||e.localName==="pre"||e.getAttributeNS("http://www.w3.org/XML/1998/namespace","space")==="preserve"||/^(pre|pre-wrap|break-spaces)$/.test(e.style?.whiteSpace||""))return;
+            for(const child of Array.from(e.children))visit(child,depth+1);
+            if(!containers.has(e.localName)||!e.children.length)return;
+            const nodes=Array.from(e.childNodes);
+            if(nodes.some(n=>n.nodeType===Node.TEXT_NODE?!/^\s*$/.test(n.data):n.nodeType!==Node.ELEMENT_NODE||!structural.has(n.localName)))return;
+            for(const n of nodes)if(n.nodeType===Node.TEXT_NODE)n.remove();
+            const doc=e.ownerDocument;for(const child of Array.from(e.children))e.insertBefore(doc.createTextNode("\n"+"  ".repeat(depth+1)),child);
+            e.appendChild(doc.createTextNode("\n"+"  ".repeat(depth)));
+        }
+        visit(root,1);
+    }
+    function formatSource(text){
+        try{
+            const doc=new DOMParser().parseFromString(String(text),"application/xhtml+xml");
+            const root=doc.getElementsByTagNameNS(XHTML,"body")[0];
+            if(!root||doc.documentElement.localName!=="html"||doc.querySelector("parsererror"))throw new Error("Некорректный XHTML.");
+            formatStructuralWhitespace(root);
+            return {ok:true,xml:'<?xml version="1.0" encoding="UTF-8"?>\n'+serializer.serializeToString(doc)};
+        }catch(error){return {ok:false,error:String(error.message||error)};}
+    }
     function exportDocument() {
         if (composing) return {ok:false, error:"Завершите ввод текста."};
         flush();
@@ -1019,12 +1045,14 @@
         }
         restoreAttr("contenteditable", originalEditable);
         restoreAttr("spellcheck", originalSpell);
+        formatStructuralWhitespace(clonedBody);
         return {ok:true, changed:true, xml:'<?xml version="1.0" encoding="UTF-8"?>\n' +
             serializer.serializeToString(cloned)};
     }
     globalThis.BookForge = {
         command,
         capture: exportDocument,
+        formatSource,
         accept: () => { flush(); baseline = history[index].xml; },
         setDark: on => { darkPreview=Boolean(on); updateEditorStyle(); return true; },
         jumpTo,

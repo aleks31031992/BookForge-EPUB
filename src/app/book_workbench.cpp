@@ -251,3 +251,17 @@ void MainWindow::syncVisualFromSource(){
     lastSourceTarget_=target;visualSourceTarget_=target;
     page_->runJavaScript("BookForge.selectSourceTarget(..."+args({target})+")",world);
 }
+
+void MainWindow::formatSource(){
+    if(!sourceEditing_||busy_||!ready_||sourceType_!="application/xhtml+xml")return;
+    const auto before=source_->toPlainText();const auto target=sourceElementAtCursor();const auto token=generation_;
+    page_->runJavaScript("BookForge.formatSource(..."+args({before})+")",world,[g=QPointer<MainWindow>(this),token,before,target](const QVariant &v){
+        if(!g||token!=g->generation_||!g->sourceEditing_||g->source_->toPlainText()!=before)return;
+        const auto result=v.toMap();if(!result.value("ok").toBool()){g->showError(result.value("error").toString());return;}
+        const auto text=result.value("xml").toString();if(text==before)return;
+        QTextCursor cursor(g->source_->document());cursor.beginEditBlock();cursor.select(QTextCursor::Document);cursor.insertText(text);cursor.endEditBlock();
+        g->sourceMapText_.clear();g->sourceLocations_.clear();g->rebuildSourceMap();
+        for(const auto &location:g->sourceLocations_)if(location.path==target.value("path").toList()&&location.tag==target.value("tag").toString()){cursor.setPosition(location.start);break;}
+        g->source_->setTextCursor(cursor);g->source_->centerCursor();g->sourceStatus_->setText(g->tr("XHTML отформатирован. Нажмите «Применить» для обновления книги."));
+    });
+}

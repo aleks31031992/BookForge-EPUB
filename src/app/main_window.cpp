@@ -477,6 +477,7 @@ void MainWindow::refreshUi() {
         (sourceType_!="application/xhtml+xml" || !loading_));
     if(applySource_) applySource_->setEnabled(!busy_ && sourceEditing_);
     if(cancelSource_) cancelSource_->setEnabled(!busy_ && sourceEditing_);
+    if(formatSource_)formatSource_->setEnabled(!busy_&&sourceEditing_&&ready_&&sourceType_=="application/xhtml+xml");
     if(source_) source_->setReadOnly(!sourceEditing_ || busy_);
     setWindowModified(unsaved_ || currentDirty_ || rendererLost_ || (sourceEditing_ && source_->document()->isModified()));
     status_->setText(sourceEditing_ ? tr("Редактирование кода • %1").arg(sourcePath_) : active_.isEmpty() ? tr("Выберите главу XHTML") :
@@ -836,7 +837,9 @@ void MainWindow::buildSourceDock() {
     connect(syncPositions_,&QCheckBox::toggled,this,[this](bool on){QSettings().setValue("editor/syncPositions",on);lastSourceTarget_.clear();if(on)highlightSourceTarget();});
     connect(source_,&QPlainTextEdit::cursorPositionChanged,this,&MainWindow::syncVisualFromSource);
     connect(source_,&QPlainTextEdit::selectionChanged,this,&MainWindow::syncVisualFromSource);
-    source_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    auto *wrapCode=new QCheckBox(tr("Перенос строк"),panel);wrapCode->setChecked(QSettings().value("editor/codeWrap",false).toBool());layout->addWidget(wrapCode);
+    source_->setLineWrapMode(wrapCode->isChecked()?QPlainTextEdit::WidgetWidth:QPlainTextEdit::NoWrap);
+    connect(wrapCode,&QCheckBox::toggled,this,[this](bool on){QSettings().setValue("editor/codeWrap",on);source_->setLineWrapMode(on?QPlainTextEdit::WidgetWidth:QPlainTextEdit::NoWrap);});
     auto font=QFontDatabase::systemFont(QFontDatabase::FixedFont);font.setPointSize(10);
     source_->setFont(font);source_->setTabStopDistance(32);
     source_->setPlaceholderText(tr("XHTML, CSS и XML текущего ресурса"));

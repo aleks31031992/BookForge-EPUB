@@ -90,6 +90,7 @@ private:
     void syncSource(int revision, bool dirty);
     void highlightSourceTarget();
     void syncVisualFromSource();
+    void formatSource();
     void rebuildSourceMap();
     QVariantMap sourceElementAtCursor();
     struct SourceLocation { QVariantList path; QString tag; int start=0,end=0; };
@@ -97,6 +98,7 @@ private:
     QString sourceMapText_;
     QVariantMap visualSourceTarget_,lastSourceTarget_,pendingSourceElement_;
     QCheckBox *syncPositions_ = nullptr;
+    QPushButton *formatSource_ = nullptr,*fullSource_=nullptr;
     void beginSourceEdit();
     void endSourceEdit(bool apply);
     void showSettings();

@@ -260,6 +260,7 @@ int main(int argc, char **argv) {
         require(captured.value("ok").toBool() && captured.value("changed").toBool(), "Capture failed");
         const auto edited = captured.value("xml").toString().toUtf8();
         EpubArchive::validateXhtml(edited);
+        require(edited.contains("<tbody>\n")&&edited.contains("<tr>\n"),"Structural table indentation missing");
         require(edited.contains("epub:type=\"chapter\"") && edited.contains("chapter2.xhtml#target"), "Semantics lost");
         require(!edited.contains("contenteditable=\"true\"") && !edited.contains("outline: 1px dashed") && !edited.contains("__bookforge_assets__") && !edited.contains("color-scheme: dark"), "Editor hints leaked");
         const QByteArray css=".formula { color: rgb(10, 20, 31); }";
