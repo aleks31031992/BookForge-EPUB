@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(BookForgeEPUB VERSION 0.6.0 LANGUAGES CXX)
+project(BookForgeEPUB VERSION 0.6.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,8 +7,10 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets WebEngineWidgets Xml Network)
 find_package(libzip 1.10 CONFIG REQUIRED)
+find_path(HUNSPELL_INCLUDE_DIR NAMES hunspell/hunspell.h REQUIRED)
+find_library(HUNSPELL_LIBRARY NAMES hunspell hunspell-1.7 libhunspell libhunspell-1.7 REQUIRED)
 
-qt_add_executable(BookForgeEPUB
+qt_add_executable(BookForgeEPUB WIN32
   src/main.cpp
   src/app/main_window.cpp
   src/app/main_window.h
@@ -25,6 +27,7 @@ qt_add_executable(BookForgeEPUB
     src/app/book_workbench.cpp
     src/epub/book_tools.h
     src/app/workspace_tools.cpp
+    src/app/integrations.cpp
     src/app/style_panel.cpp
     src/app/style_panel.h
 )
@@ -41,7 +44,8 @@ if(WIN32)
   file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/bookforge.rc" "1 ICON \"${CMAKE_CURRENT_BINARY_DIR}/bookforge.ico\"\n")
   target_sources(BookForgeEPUB PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/bookforge.rc")
 endif()
-target_link_libraries(BookForgeEPUB PRIVATE Qt6::Widgets Qt6::WebEngineWidgets Qt6::Xml Qt6::Network libzip::zip)
+target_link_libraries(BookForgeEPUB PRIVATE Qt6::Widgets Qt6::WebEngineWidgets Qt6::Xml Qt6::Network libzip::zip ${HUNSPELL_LIBRARY})
+target_include_directories(BookForgeEPUB PRIVATE ${HUNSPELL_INCLUDE_DIR})
 target_compile_definitions(BookForgeEPUB PRIVATE BOOKFORGE_VERSION="${PROJECT_VERSION}")
 install(TARGETS BookForgeEPUB RUNTIME DESTINATION bin)
 
@@ -70,11 +74,13 @@ if(BUILD_TESTING)
     src/app/book_workbench.cpp
     src/epub/book_tools.h
     src/app/workspace_tools.cpp
+    src/app/integrations.cpp
     src/app/style_panel.cpp
     src/app/style_panel.h
   )
   qt_add_resources(BookForgeEditorSmoke "editor_test" PREFIX "/" BASE "src" FILES src/editor/visual_editor.js)
-  target_link_libraries(BookForgeEditorSmoke PRIVATE Qt6::Widgets Qt6::WebEngineWidgets Qt6::Xml Qt6::Network libzip::zip)
+  target_link_libraries(BookForgeEditorSmoke PRIVATE Qt6::Widgets Qt6::WebEngineWidgets Qt6::Xml Qt6::Network libzip::zip ${HUNSPELL_LIBRARY})
+  target_include_directories(BookForgeEditorSmoke PRIVATE ${HUNSPELL_INCLUDE_DIR})
   target_compile_definitions(BookForgeEditorSmoke PRIVATE BOOKFORGE_VERSION="${PROJECT_VERSION}" BOOKFORGE_TESTING)
   if(MSVC)
     target_compile_options(BookForgeEditorSmoke PRIVATE /utf-8)

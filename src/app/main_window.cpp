@@ -96,6 +96,21 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     auto *bookDock = new QDockWidget(tr("Структура книги"), this);
     tree_ = new QTreeWidget(bookDock);
     tree_->setHeaderHidden(true);
+    tree_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    tree_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(tree_,&QTreeWidget::customContextMenuRequested,this,[this](const QPoint &point){
+        auto *item=tree_->itemAt(point);if(!item||busy_||sourceEditing_||!item->data(0,ResourceRole).isValid())return;
+        if(!item->isSelected()){QSignalBlocker block(tree_);tree_->clearSelection();tree_->setCurrentItem(item);item->setSelected(true);}
+        const auto entries=selectedResources();if(entries.isEmpty())return;
+        QMenu menu(this);menu.addSection(tr("Ресурсов: %1").arg(entries.size()));
+        menu.addAction(tr("Переименовать… (F2)"),this,&MainWindow::renameSelectedResources);
+        menu.addAction(tr("Удалить… (Del)"),this,&MainWindow::deleteSelectedResources);
+        menu.exec(tree_->viewport()->mapToGlobal(point));
+    });
+    auto *removeResource=new QAction(tr("Удалить ресурсы"),tree_);removeResource->setShortcut(QKeySequence(Qt::Key_Delete));removeResource->setShortcutContext(Qt::WidgetWithChildrenShortcut);tree_->addAction(removeResource);
+    connect(removeResource,&QAction::triggered,this,&MainWindow::deleteSelectedResources);
+    auto *renameResourceAction=new QAction(tr("Переименовать ресурсы"),tree_);renameResourceAction->setShortcut(QKeySequence(Qt::Key_F2));renameResourceAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);tree_->addAction(renameResourceAction);
+    connect(renameResourceAction,&QAction::triggered,this,&MainWindow::renameSelectedResources);
     tree_->setMinimumWidth(220);
     bookDock->setWidget(tree_);
     addDockWidget(Qt::LeftDockWidgetArea, bookDock);
@@ -142,6 +157,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     applyTheme();
     connect(tree_, &QTreeWidget::currentItemChanged, this,
             [this](QTreeWidgetItem *item, QTreeWidgetItem *) { chooseResource(item); });
+    connect(tree_,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem *item,int){chooseResource(item);});
     connect(page_, &QWebEnginePage::loadFinished, this, [this](bool ok) {
         if (!loading_ || active_.isEmpty()) return;
         loading_ = false;
@@ -372,6 +388,11 @@ void MainWindow::buildActions() {
     auto *markers=new QComboBox(formatBar_);markers->setToolTip(tr("Форма маркера списка"));markers->setObjectName("listMarkers");
     markers->addItem(tr("● Круг"),"disc");markers->addItem(tr("○ Пустой круг"),"circle");markers->addItem(tr("■ Квадрат"),"square");markers->addItem(tr("▸ Треугольник"),"triangle");markers->addItem(tr("◆ Ромб"),"diamond");markers->addItem(tr("➜ Стрелка"),"arrow");markers->addItem(tr("– Тире"),"dash");markers->addItem(tr("✓ Галочка"),"check");markers->setMaximumWidth(125);listGroup->addWidget(markers);
     connect(markers,&QComboBox::activated,this,[this,markers](int i){command("listMarker",markers->itemData(i));});
+    auto *numberMenu=formatMenu->addMenu(tr("Нумерация и вложенные списки"));
+    for(const auto &pair:QList<QPair<QString,QString>>{{"continueNumbering",tr("Продолжить нумерацию")},{"restartNumbering",tr("Начать с 1")},{"nestBullets",tr("Вложить маркированный список в предыдущий пункт")}}){
+        auto *action=numberMenu->addAction(pair.second,this,[this,id=pair.first]{command(id);});actions_[pair.first]=action;
+    }
+    auto *numberButton=new QToolButton(formatBar_);numberButton->setText("1→");numberButton->setMenu(numberMenu);numberButton->setPopupMode(QToolButton::InstantPopup);numberButton->setToolTip(tr("Продолжить / начать заново / вложить список"));listGroup->addWidget(numberButton);
     auto *caseMenu=formatMenu->addMenu(tr("Регистр текста"));
     auto *caseButton=new QToolButton(formatBar_);caseButton->setText("Aa");caseButton->setToolTip(tr("Изменить регистр текста"));caseButton->setPopupMode(QToolButton::InstantPopup);caseButton->setMenu(caseMenu);textGroup->addWidget(caseButton);
     for(const auto &[name,mode]:QList<QPair<QString,QString>>{{tr("все строчные"),"lower"},{tr("ВСЕ ПРОПИСНЫЕ"),"upper"},{tr("Как в предложении"),"sentence"}}){
@@ -545,18 +566,36 @@ void MainWindow::rebuildBookTree(const QString &target) {
                 break;
             }
         }
+        // Keep spine in reading order; show the same manifest resources grouped
+        // by media type and their actual archive directory. No ZIP paths change.
+        QHash<QString,QTreeWidgetItem*> types,folders;
         for (int i = 0; i < book_.resources.size(); ++i) {
-            auto *item = new QTreeWidgetItem(resources, {book_.resources[i].href});
-            item->setData(0, ResourceRole, i);
-            if (!first && book_.resources[i].editable()) first = item;
+            const auto &r=book_.resources[i];if(r.archivePath.isEmpty())continue;
+            QString type=tr("Прочее");
+            if(r.editable())type=tr("Текст (XHTML)");
+            else if(r.mediaType=="text/css")type=tr("Стили CSS");
+            else if(r.mediaType.startsWith("image/"))type=tr("Изображения");
+            else if(r.mediaType.startsWith("font/")||r.mediaType.contains("font")||r.mediaType.contains("opentype"))type=tr("Шрифты");
+            else if(r.mediaType.startsWith("audio/")||r.mediaType.startsWith("video/"))type=tr("Аудио и видео");
+            else if(r.mediaType=="application/x-dtbncx+xml")type=tr("Оглавление NCX");
+            auto *category=types.value(type);
+            if(!category){category=new QTreeWidgetItem(resources,{type});category->setIcon(0,style()->standardIcon(QStyle::SP_DirIcon));category->setFlags(category->flags()&~Qt::ItemIsSelectable);types[type]=category;}
+            const auto dir=QFileInfo(r.archivePath).path();const auto key=type+"|"+dir;
+            auto *folder=folders.value(key);
+            if(!folder){folder=new QTreeWidgetItem(category,{dir});folder->setIcon(0,style()->standardIcon(QStyle::SP_DirIcon));folder->setFlags(folder->flags()&~Qt::ItemIsSelectable);folders[key]=folder;}
+            auto *item=new QTreeWidgetItem(folder,{QFileInfo(r.archivePath).fileName()});item->setIcon(0,style()->standardIcon(QStyle::SP_FileIcon));item->setToolTip(0,r.archivePath);item->setData(0,ResourceRole,i);
+            if(!first&&r.editable())first=item;
         }
+        for(auto *group:{root,spine,resources})group->setFlags(group->flags()&~Qt::ItemIsSelectable);
+        resources->setExpanded(true);
         root->setExpanded(true); spine->setExpanded(true);
         auto *chosen=target.isEmpty()?first:itemForEntry(target);if(!chosen)chosen=first?first:root;
         tree_->setCurrentItem(chosen);loadResource(chosen);
 }
 
 void MainWindow::chooseResource(QTreeWidgetItem *item) {
-    if (busy_ || sourceEditing_ || item == currentItem_) return;
+    if (busy_ || sourceEditing_ || item == currentItem_ || !item || !item->data(0,ResourceRole).isValid()) return;
+    if(QApplication::keyboardModifiers().testFlag(Qt::ControlModifier)||QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier))return;
     pendingFragment_.clear();
     capture([this,item](bool ok) {
         if (ok) loadResource(item);
@@ -617,8 +656,10 @@ void MainWindow::loadResource(QTreeWidgetItem *item) {
         setBusy(true);
         page_->loadChapter(BookSchemeHandler::urlFor(active_));
     } catch (const std::exception &e) {
-        placeholder_->setText(tr("Глава не может быть открыта:\n%1").arg(QString::fromUtf8(e.what())));
-        setBusy(false);
+        placeholder_->setText(tr("Черновик XHTML требует исправления:\n%1").arg(QString::fromUtf8(e.what())));
+        sourceDock_->show();
+        sourceStatus_->setText(tr("Некорректный XHTML — исправьте код или выполните следующую замену. Сохранение EPUB заблокировано."));
+        setBusy(false);applySearchSelection();
     }
 }
 
@@ -660,6 +701,11 @@ void MainWindow::saveBook(bool saveAs, std::function<void(bool)> done) {
     if (busy_ || sourceEditing_ || !session_ || rendererLost_) { if (done) done(false); return; }
     capture([this,saveAs,done = std::move(done)](bool ok) mutable {
         if (!ok) { if (done) done(false); return; }
+        for(const auto &r:book_.resources)if(r.editable()&&drafts_.contains(r.archivePath)){
+            try{EpubArchive::validateXhtml(drafts_.value(r.archivePath));}catch(const std::exception &e){
+                showError(tr("Нельзя сохранить EPUB: исправьте черновик %1.\n%2").arg(r.href,QString::fromUtf8(e.what())));if(done)done(false);return;
+            }
+        }
         const QFileInfo info(savePath_.isEmpty()?originalPath_:savePath_);
         QString stem=info.completeBaseName();int version=1;
         const QRegularExpression versionRx(R"((?:[-_ ]v)([0-9]+)$)",QRegularExpression::CaseInsensitiveOption);
@@ -767,9 +813,9 @@ void MainWindow::createLink() {
         auto *layout=new QVBoxLayout(&dialog);auto *filter=new QLineEdit(&dialog);filter->setPlaceholderText(tr("Найти главу, таблицу, рисунок или якорь…"));layout->addWidget(filter);
         auto *list=new QListWidget(&dialog);layout->addWidget(list,1);
         for(const auto &r:book_.resources)if(r.editable()){
-            choices.append({r.archivePath,{}});list->addItem(tr("Файл • %1").arg(r.href));
+            choices.append({r.archivePath,{}});list->addItem(tr("Файл • %1").arg(QFileInfo(r.href).fileName()));
             try{for(const auto &t:BookStructure::linkTargets(resourceBytes(r.archivePath))){
-                choices.append({r.archivePath,t});auto *item=new QListWidgetItem(QString("%1 • %2 — %3").arg(t.tag.toUpper(),t.title,r.href),list);item->setToolTip(r.archivePath+" #"+t.id);
+                choices.append({r.archivePath,t});auto *item=new QListWidgetItem(QString("%1 • %2 — %3").arg(t.tag.toUpper(),t.title,QFileInfo(r.href).fileName()),list);item->setToolTip(r.archivePath+" #"+t.id);
             }}catch(...){}
         }
         connect(filter,&QLineEdit::textChanged,&dialog,[list](const QString &s){for(int i=0;i<list->count();++i)list->item(i)->setHidden(!list->item(i)->text().contains(s,Qt::CaseInsensitive));});
@@ -1127,6 +1173,7 @@ void MainWindow::applyTheme() {
         palette.setColor(QPalette::Base,QColor("#1b1f27"));
         palette.setColor(QPalette::AlternateBase,QColor("#2d3440"));
         palette.setColor(QPalette::Text,QColor("#edf1f6"));
+        palette.setColor(QPalette::PlaceholderText,QColor("#a5afbf"));
         palette.setColor(QPalette::Button,QColor("#313946"));
         palette.setColor(QPalette::ButtonText,QColor("#edf1f6"));
         palette.setColor(QPalette::Mid,QColor("#4d586b"));

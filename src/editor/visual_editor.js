@@ -30,6 +30,7 @@
             html { background: #20242c !important; color-scheme: dark; }
             body { background-color: #20242c !important; color: #e5e7eb !important; }
             body a { color: #94bfff !important; }
+            body .bf-navigation a { color: #123d66 !important; }
             body[contenteditable="true"] th { background-color: #384452; }
             body hr { border-color: #727e90 !important; }
         ` : "") + selectionStyle;
@@ -481,8 +482,13 @@
     }
     const cellAlignment={"table:alignTop":["verticalAlign","top"],"table:alignMiddle":["verticalAlign","middle"],"table:alignBottom":["verticalAlign","bottom"],"table:alignLeft":["textAlign","left"],"table:alignCenter":["textAlign","center"],"table:alignRight":["textAlign","right"]};
     function alignCell(cell,setting){
-        const [property,value]=setting;cell.style[property]=value;
-        if(property==="textAlign")for(const b of cell.querySelectorAll("p,h1,h2,h3,h4,h5,h6,div,li,blockquote"))if(b.closest("td,th")===cell)b.style.textAlign=value;
+        const [property,value]=setting,css=property==="textAlign"?"text-align":"vertical-align";
+        // Explicit cell formatting must win over book CSS with !important.
+        cell.style.setProperty(css,value,"important");
+        if(property==="textAlign")for(const b of cell.querySelectorAll("p,h1,h2,h3,h4,h5,h6,div,li,blockquote,span,a"))if(b.closest("td,th")===cell){
+            if(["span","a"].includes(b.localName)&&!b.style.getPropertyValue(css))continue;
+            b.style.setProperty(css,value,"important");
+        }
     }
     const markerStyles={disc:"disc",circle:"circle",square:"square",triangle:'"▸ "',diamond:'"◆ "',arrow:'"➜ "',dash:'"– "',check:'"✓ "'};
     function listInCell(cell,ordered,marker){
@@ -504,7 +510,7 @@
                 if(!inline)inline=$("li");inline.appendChild(node);
             }
         }
-        finish();if(!list.children.length){const li=$("li");li.appendChild($("br"));list.appendChild(li);}
+        finish();for(const li of list.children)listTypography(li);if(!list.children.length){const li=$("li");li.appendChild($("br"));list.appendChild(li);}
         cell.replaceChildren(list);
     }
     function selectedCellsCommand(name,value) {
@@ -522,10 +528,11 @@
             const model=gridFor(table);selectCells(model.grid[top][left],model.grid[bottom][right]);return true;
         }
         if(cellAlignment[name]){for(const c of selected.cells)alignCell(c,cellAlignment[name]);}
+        else if(/^justify(Left|Center|Right|Full)$/.test(name)){for(const c of selected.cells)alignCell(c,["textAlign",{justifyLeft:"left",justifyCenter:"center",justifyRight:"right",justifyFull:"justify"}[name]]);}
         else if(name==="fontSizeCss"){for(const c of selected.cells)c.style.fontSize=String(value);}
         else if(cellStyles[name]) {
             for(const c of selected.cells) {
-                c.style[cellStyles[name]]=(name==="table:cellPadding"||name==="table:cellBorder")?value+"px":value;
+                if(name==="table:cellAlign")alignCell(c,["verticalAlign",value]);else c.style[cellStyles[name]]=(name==="table:cellPadding"||name==="table:cellBorder")?value+"px":value;
                 if(name==="table:cellBorder") c.style.borderStyle=value?"solid":"none";
             }
         } else if (["bold","italic","underline","strikeThrough","subscript","superscript","justifyLeft","justifyCenter","justifyRight","justifyFull","fontName","fontSize","foreColor","hiliteColor","removeFormat"].includes(name)) {
@@ -607,7 +614,7 @@
             table.replaceWith(p); placeCaret(p); return;
         }
         if (action === "cellColor") { cell.style.backgroundColor = value; return; }
-        if (action === "cellAlign") { cell.style.verticalAlign = value; return; }
+        if (action === "cellAlign") { alignCell(cell,["verticalAlign",value]); return; }
         if (action === "cellPadding") { cell.style.padding = value + "px"; return; }
         if (action === "cellBorder") { cell.style.borderWidth = value + "px"; cell.style.borderStyle = value ? "solid" : "none"; return; }
         if (action === "tableWidth") {
@@ -785,16 +792,22 @@
         const newBlocks=[];
         for(const old of blocks) {
             if(!body.contains(old))continue;
+            if(old.localName===tag){
+                if(tag==="p"){cleanTypography(old,true);old.removeAttribute("class");}
+                newBlocks.push(old);continue;
+            }
             const next=$(tag);
             if(old.localName==="li"){
                 // Keep list semantics; a heading is nested inside the list item.
-                while(old.firstChild)next.appendChild(old.firstChild);old.appendChild(next);
+                const nested=Array.from(old.children).filter(e=>["ol","ul"].includes(e.localName));
+                for(const n of Array.from(old.childNodes))if(!nested.includes(n))next.appendChild(n);
+                old.insertBefore(next,old.firstChild);
             }else{
                 for(const attr of Array.from(old.attributes))next.setAttributeNS(attr.namespaceURI,attr.name,attr.value);
                 while(old.firstChild)next.appendChild(old.firstChild);
                 old.replaceWith(next);
             }
-            if(/^h[1-6]$/.test(tag)||/^h[1-6]$/.test(old.localName))cleanTypography(next,true);
+            if(tag==="p"||/^h[1-6]$/.test(tag)||/^h[1-6]$/.test(old.localName))cleanTypography(next,true);
             if(!next.firstChild)next.appendChild($("br"));
             newBlocks.push(next);
         }
@@ -811,27 +824,78 @@
         if(!m)return;
         let left=m[0].length;for(const t of nodes){const count=Math.min(left,t.length);t.deleteData(0,count);left-=count;if(!left)break;}
     }
+    function listTypography(root){
+        for(const n of [root,...root.querySelectorAll("span,font,p,li")]){
+            if(n.hasAttribute("data-bf-style"))continue;
+            n.style.removeProperty("font-family");n.style.removeProperty("font");
+            if(!n.getAttribute("style"))n.removeAttribute("style");
+            if(n.localName==="font"){n.removeAttribute("face");if(!n.attributes.length)unwrap(n);}
+            else if(n.localName==="span"&&!n.attributes.length)unwrap(n);
+        }
+    }
     function makeList(ordered,marker=null){
-        const name=ordered?"insertOrderedList":"insertUnorderedList";
+        const name=ordered?"insertOrderedList":"insertUnorderedList",tag=ordered?"ol":"ul";
         const blocks=selectedBlocks(),was=document.queryCommandState(name);
+        if(marker!==null&&!(marker in markerStyles))throw new Error("Неизвестный маркер.");
         if(!was||marker!==null){
-            const r=cursorRange(), multi=r&&!r.collapsed;
-            for(const b of blocks)removeListPrefix(b);
+            // Chromium's native list conversion synthesizes font-family spans to
+            // preserve appearance. Use XHTML paragraphs inside list items instead.
+            if(blocks.length&&blocks.every(b=>b.localName==="p"&&!b.closest("li")&&b.parentElement===blocks[0].parentElement)&&
+                blocks.slice(1).every((b,i)=>blocks[i].nextElementSibling===b)){
+                const list=$(tag);blocks[0].before(list);
+                for(const b of blocks){removeListPrefix(b);listTypography(b);const li=$("li");li.appendChild(b);list.appendChild(li);}
+                if(marker!==null)list.style.listStyleType=markerStyles[marker];
+                const r=document.createRange();r.setStart(blocks[0],0);r.setEnd(blocks.at(-1),blocks.at(-1).childNodes.length);selectRange(r);return;
+            }
+            const r=cursorRange(),multi=r&&!r.collapsed;
+            for(const b of blocks){removeListPrefix(b);listTypography(b);}
             if(multi&&blocks.length){const x=document.createRange();x.setStart(blocks[0],0);x.setEnd(blocks.at(-1),blocks.at(-1).childNodes.length);selectRange(x);}
             else rememberSelection();
         }
         if(!was||marker===null){
             if(!document.execCommand(name,false,null))throw new Error("Невозможно создать список.");
         }
-        if(marker!==null){
-            const r=cursorRange()||savedRange;const lists=new Set();
-            for(const b of selectedBlocks()){const l=b.closest("ul");if(l)lists.add(l);}
-            if(r)for(const l of body.querySelectorAll("ul"))if(r.intersectsNode(l))lists.add(l);
-            const c=elementAtCaret()?.closest("ul");if(c)lists.add(c);
-            const styles=markerStyles;
-            if(!(marker in styles))throw new Error("Неизвестный маркер.");
-            for(const l of lists)l.style.listStyleType=styles[marker];
+        const r=cursorRange()||savedRange,lists=new Set();
+        const current=elementAtCaret()?.closest(tag);if(current)lists.add(current);
+        if(r)for(const l of body.querySelectorAll(tag))if(r.intersectsNode(l))lists.add(l);
+        for(const l of lists){
+            if(marker!==null)l.style.listStyleType=markerStyles[marker];
+            for(const li of Array.from(l.children).filter(e=>e.localName==="li")){
+                listTypography(li);
+                // Direct text and inline children receive the p style too.
+                if(!li.querySelector(":scope > p,:scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,:scope > h6,:scope > div")){
+                    const p=$("p");for(const n of Array.from(li.childNodes))if(!["ol","ul","table"].includes(n.localName))p.appendChild(n);
+                    if(p.childNodes.length)li.insertBefore(p,li.firstChild);
+                }
+            }
         }
+    }
+    function numberList(mode){
+        const item=elementAtCaret()?.closest("li"),current=item?.parentElement;
+        if(!current||current.localName!=="ol")throw new Error("Установите курсор в нумерованный список.");
+        const items=Array.from(current.children).filter(e=>e.localName==="li");
+        if(mode==="restart"){current.setAttribute("start","1");for(const li of items)li.removeAttribute("value");return;}
+        if(mode==="nest"){
+            const previous=item.previousElementSibling;if(!previous||previous.localName!=="li")throw new Error("Нет предыдущего пункта.");
+            let nested=Array.from(previous.children).find(e=>e.localName==="ul");if(!nested){nested=$("ul");previous.appendChild(nested);}
+            item.removeAttribute("value");nested.appendChild(item);placeCaret(item);return;
+        }
+        // Only continue the previous ordered list in the same container, not a
+        // list inside another paragraph or another table cell.
+        let previous=current.previousElementSibling;while(previous&&previous.localName!=="ol")previous=previous.previousElementSibling;
+        if(!previous)throw new Error("В этом разделе нет предыдущего нумерованного списка.");
+        const prevItems=Array.from(previous.children).filter(e=>e.localName==="li"),step=previous.hasAttribute("reversed")?-1:1;
+        let n=previous.hasAttribute("start")?previous.start:(step<0?prevItems.length:1);
+        for(const li of prevItems){if(li.hasAttribute("value"))n=li.value;n+=step;}
+        current.setAttribute("start",String(n));if(step<0)current.setAttribute("reversed","reversed");else current.removeAttribute("reversed");
+        for(const li of items)li.removeAttribute("value");
+    }
+    function nestBullets(){
+        const e=elementAtCaret(),list=e?.closest("ul,ol");if(!list||list.localName!=="ul")throw new Error("Установите курсор в маркированный список.");
+        const previous=list.previousElementSibling;
+        if(!previous||previous.localName!=="ol")throw new Error("Перед списком должен находиться нумерованный пункт.");
+        const item=Array.from(previous.children).filter(e=>e.localName==="li").at(-1);if(!item)throw new Error("Нет предыдущего пункта.");
+        item.appendChild(list);placeCaret(list);
     }
     function selectedTextParts(range){
         const nodes=[];const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);let n;
@@ -919,19 +983,37 @@
         const r=wordRange();if(!r||r.collapsed){const b=selectedBlocks()[0];if(!b)throw new Error("Выделите текст.");b.style.setProperty(prop,value,"important");return;}
         const parts=selectedTextParts(r),spans=[];
         for(const p of parts){const q=document.createRange();q.setStart(p.n,p.start);q.setEnd(p.n,p.end);
-            const span=$("span");span.style.setProperty(prop,value,"important");q.surroundContents(span);spans.push(span);}
+            const span=$("span");span.style.setProperty(prop,value,"important");span.setAttribute("data-bf-style","1");q.surroundContents(span);spans.push(span);}
         if(spans.length){const q=document.createRange();q.setStartBefore(spans[0]);q.setEndAfter(spans.at(-1));selectRange(q);}
     }
+    function styledInline(){
+        const r=cursorRange()||savedRange;let e=elementAtCaret();
+        if(r&&r.startContainer.nodeType===Node.ELEMENT_NODE){
+            const n=r.startContainer.childNodes[r.startOffset]||r.startContainer.childNodes[r.startOffset-1];
+            if(n&&n.nodeType===Node.ELEMENT_NODE&&n.matches("span,a,font"))e=n;
+        }
+        return e?.closest("span,a,font,[style]:not(p,h1,h2,h3,h4,h5,h6,li,td,th,div,body,table)");
+    }
     function styleInfo(){
-        const e=elementAtCaret(),b=e?.closest(blockTags+",td,th"),i=e?.closest("span,a,font");
-        return {tag:b?.localName||"",blockClass:b?.getAttribute("class")||"",inlineClass:i?.getAttribute("class")||"",
-            blockStyle:b?.getAttribute("style")||"",inlineStyle:i?.getAttribute("style")||""};
+        const e=elementAtCaret(),b=e?.closest(blockTags+",td,th"),i=styledInline();
+        return {tag:b?.localName||e?.localName||"",inlineTag:i?.localName||"",blockClass:b?.getAttribute("class")||"",inlineClass:i?.getAttribute("class")||"",
+            blockStyle:b?.getAttribute("style")||"",inlineStyle:i?.getAttribute("style")||"",inlineId:i?.id||""};
+    }
+    function clearInline(){
+        const r=cursorRange()||savedRange;
+        let nodes=r&&!r.collapsed?Array.from(body.querySelectorAll("span,font,a,em[style],strong[style],b[style],i[style],u[style],s[style],sub[style],sup[style],small[style],mark[style],code[style]")).filter(e=>r.intersectsNode(e)):[styledInline()].filter(Boolean);
+        // Keep semantic tags, links, and named anchors, but remove local presentation.
+        for(const e of nodes.reverse()){
+            e.removeAttribute("class");e.removeAttribute("style");e.removeAttribute("data-bf-style");
+            if(e.localName==="font"){e.removeAttribute("face");e.removeAttribute("color");e.removeAttribute("size");}
+            if((e.localName==="font"||e.localName==="span")&&!e.attributes.length)unwrap(e);
+        }
     }
     function styleClass(inline,value){
         value=String(value||"").trim();
         if(!inline){for(const b of selectedBlocks()){if(value)b.setAttribute("class",value);else b.removeAttribute("class");b.removeAttribute("style");}return;}
         const r=wordRange();if(!r)return;
-        if(!value){const e=elementAtCaret()?.closest("span,a,font");if(e){e.removeAttribute("class");e.removeAttribute("style");e.removeAttribute("data-bf-style");}return;}
+        if(!value){clearInline();return;}
         const spans=[];for(const p of selectedTextParts(r)){const q=document.createRange();q.setStart(p.n,p.start);q.setEnd(p.n,p.end);const span=$("span");span.setAttribute("class",value);span.setAttribute("data-bf-style","1");q.surroundContents(span);spans.push(span);}
         if(spans.length){const q=document.createRange();q.setStartBefore(spans[0]);q.setEndAfter(spans.at(-1));selectRange(q);}
     }
@@ -940,7 +1022,7 @@
         const probe=$("span");probe.style.cssText=css;
         if(css&&!probe.style.length)throw new Error("Некорректные свойства CSS.");
         if(!inline){for(const b of selectedBlocks()){if(css)b.setAttribute("style",css);else b.removeAttribute("style");}return;}
-        const e=elementAtCaret()?.closest("span,a,font");if(e){if(css)e.setAttribute("style",css);else e.removeAttribute("style");return;}
+        const e=styledInline();if(!css){clearInline();return;}if(e){e.setAttribute("style",css);return;}
         const r=wordRange();if(!r||r.collapsed)return;
         for(const p of selectedTextParts(r)){const q=document.createRange();q.setStart(p.n,p.start);q.setEnd(p.n,p.end);const span=$("span");if(css)span.setAttribute("style",css);q.surroundContents(span);}
     }
@@ -1085,6 +1167,12 @@
         if(target.select===false)range.collapse(true);selectRange(range);e.scrollIntoView({block:"center",behavior:"instant"});return true;
     }
     let contextElement=null;
+    function elementPath(e){const path=[];for(let n=e;n&&n!==body;n=n.parentElement)path.unshift(Array.from(n.parentElement.children).indexOf(n));return path;}
+    function elementProperties(tag){
+        let e=elementAtCaret();if(tag==="table")e=cellAtCaret()?.closest("table");else if(tag==="img")e=currentImage();else if(tag==="span")e=styledInline();else e=e?.closest(blockTags+",td,th,figure,div,section");
+        if(!e||e===body)return {};
+        return {path:elementPath(e),tag:e.localName,id:e.id||"",className:e.getAttribute("class")||"",title:e.getAttribute("title")||"",style:e.getAttribute("style")||""};
+    }
     function prepareContext(x,y){
         const hit=document.elementFromPoint(x,y);if(!hit||!body.contains(hit))return {};
         const cell=hit.closest("td,th"),image=hit.closest("img"),rule=hit.closest("hr"),link=hit.closest("a[href]");
@@ -1099,9 +1187,9 @@
             }
         }
         selectedImage=image||null;selectedRule=rule||null;
-        contextElement=image||rule||link||cell||hit.closest("p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,figure,div,section")||hit;
+        contextElement=image||rule||link||hit.closest("span[style],span[class],font")||cell||hit.closest("p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,figure,div,section")||hit;
         const e=contextElement;
-        return {tag:e.localName,table:!!cell,cells:cellSelection?.cells.size||0,image:!!image,rule:!!rule,link:!!link,list:!!hit.closest("li"),selection:!!range&&!range.collapsed,
+        return {path:elementPath(e),tag:e.localName,table:!!cell,cells:cellSelection?.cells.size||0,image:!!image,rule:!!rule,link:!!link,list:!!hit.closest("li"),selection:!!range&&!range.collapsed,
             id:e.getAttribute("id")||"",className:e.getAttribute("class")||"",title:e.getAttribute("title")||"",style:e.getAttribute("style")||"",href:link?.getAttribute("href")||""};
     }
     function contextProperties(value){
@@ -1138,6 +1226,9 @@
     function installNavigation(text){
         const other=new DOMParser().parseFromString(text,"application/xhtml+xml"),ob=other.body||other.getElementsByTagNameNS(XHTML,"body")[0];
         if(!ob)return false;
+        const css=other.getElementById("bf-navigation-defaults"),existing=document.getElementById("bf-navigation-defaults");
+        if(css&&!existing)document.head.insertBefore(document.importNode(css,true),document.head.firstChild);
+        if(!css&&existing)existing.remove();
         const current=headings(),next=Array.from(ob.querySelectorAll("h1,h2,h3,h4,h5,h6")).filter(h=>h.textContent.trim()||h.querySelector("img"));
         if(current.length!==next.length||current.some((h,i)=>h.localName!==next[i].localName||h.textContent!==next[i].textContent))return false;
         flush();const mark=bookmark(),x=window.scrollX,y=window.scrollY;
@@ -1178,10 +1269,14 @@
                 if(cellSelection) { const start=cellSelection.start; clearCellSelection(); placeCaret(start); }
                 tableEdit(name.slice(6), value);
             }
+            else if(/^justify(Left|Center|Right|Full)$/.test(name)&&cellAtCaret())alignCell(cellAtCaret(),["textAlign",{justifyLeft:"left",justifyCenter:"center",justifyRight:"right",justifyFull:"justify"}[name]]);
             else if(name==="formatBlock")formatBlocks(String(value));
             else if(name==="insertOrderedList")makeList(true);
             else if(name==="insertUnorderedList")makeList(false);
             else if(name==="listMarker")makeList(false,String(value));
+            else if(name==="continueNumbering")numberList("continue");
+            else if(name==="restartNumbering")numberList("restart");
+            else if(name==="nestBullets")nestBullets();
             else if(name==="textCase")textCase(String(value));
             else if(name==="fontSizeCss")cssFontSize(String(value));
             else if(name==="fontName")applyTextProperty("font-family",String(value));
@@ -1281,6 +1376,7 @@
         selectSearch,
         splitLocation,
         prepareContext,
+        elementProperties,
         selectSourceTarget,
         sourceTarget,
         tableWidth:()=>{const table=cellAtCaret()?.closest("table");return table?{width:table.style.width||table.getAttribute("width")||"auto"}:{};},

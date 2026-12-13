@@ -39,7 +39,7 @@ jobs:
 
       - name: Install libzip
         shell: pwsh
-        run: '& "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install libzip:x64-windows'
+        run: '& "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install libzip:x64-windows hunspell:x64-windows'
 
       - name: Configure
         shell: pwsh

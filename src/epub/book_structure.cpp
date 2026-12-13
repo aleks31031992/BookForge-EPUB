@@ -68,27 +68,57 @@ void rejectBase(const QDomDocument &doc){
         if(e.hasAttribute("xml:base")||e.hasAttributeNS("http://www.w3.org/XML/1998/namespace","base")||e.localName()=="base")
             fail("xml:base / HTML base is not supported for safe structural edits");
 }
-struct Link{QString path,fragment;bool local=false;};
+struct Link{QString path,fragment;bool local=false;QString query;};
 Link resolve(const QString &origin,const QString &value){
-    QUrl href(value,QUrl::StrictMode);if(!href.isValid()||!href.isRelative()||!href.authority().isEmpty()||href.hasQuery()||value.startsWith('/'))return {};
+    QUrl href(value,QUrl::StrictMode);if(!href.isValid()||!href.isRelative()||!href.authority().isEmpty()||value.startsWith('/'))return {};
     QUrl base("https://bookforge.invalid");base.setPath("/"+origin,QUrl::DecodedMode);
     const auto u=base.resolved(href);if(u.host()!="bookforge.invalid"||u.scheme()!="https")return {};
     QString path=u.path(QUrl::FullyDecoded).mid(1);if(path.isEmpty())return {};
-    return {path,u.fragment(QUrl::FullyDecoded),true};
+    return {path,u.fragment(QUrl::FullyDecoded),true,u.query(QUrl::FullyEncoded)};
 }
 using MapLink=std::function<Link(Link)>;
-bool rewrite(QDomDocument &doc,const QString &oldOrigin,const QString &newOrigin,const MapLink &map){
+QString mappedUrl(const QString &oldOrigin,const QString &newOrigin,const QString &value,const MapLink &map){
+    auto l=resolve(oldOrigin,value);if(!l.local)return value;
+    auto t=map(l);if(!t.local)return value;
+    if(oldOrigin==newOrigin&&t.path==l.path&&t.fragment==l.fragment)return value;
+    auto next=relativeUrl(newOrigin,t.path,t.fragment);
+    if(!t.query.isEmpty()){const auto position=next.indexOf('#');if(position<0)next+="?"+t.query;else next.insert(position,"?"+t.query);}
+    return next;
+}
+QString rewriteCssUrls(QString css,const QString &oldOrigin,const QString &newOrigin,const MapLink &map){
+    // Match comments first so references in comments are never rewritten.
+    const QRegularExpression rx(R"RX(/\*[\s\S]*?\*/|url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)"']+))\s*\)|@import\s+(?:"([^"]*)"|'([^']*)'))RX",QRegularExpression::CaseInsensitiveOption);
+    auto matches=rx.globalMatch(css);QList<QPair<QPair<int,int>,QString>> edits;
+    while(matches.hasNext()){
+        const auto m=matches.next();for(int group=1;group<=5;++group)if(m.capturedStart(group)>=0){
+            const auto value=m.captured(group);
+            // CSS escaped URLs require a parser that understands escape
+            // sequences. Refuse rather than leave an unnoticed stale path.
+            if(value.contains('\\')&&!value.startsWith("data:",Qt::CaseInsensitive))fail("CSS содержит экранированный URL; проверьте его перед изменением ресурсов.");
+            const auto next=mappedUrl(oldOrigin,newOrigin,value,map);if(next!=value)edits.append({{int(m.capturedStart(group)),int(m.capturedLength(group))},next});break;
+        }
+    }
+    for(auto it=edits.crbegin();it!=edits.crend();++it)css.replace(it->first.first,it->first.second,it->second);
+    return css;
+}
+bool rewrite(QDomDocument &doc,const QString &oldOrigin,const QString &newOrigin,const MapLink &map,bool resources=false){
     bool changed=false;rejectBase(doc);
     for(auto e:elements(doc.documentElement())){
         auto attrs=e.attributes();for(int i=0;i<attrs.count();++i){
             auto a=attrs.item(i).toAttr();const auto key=a.localName().isEmpty()?a.name():a.localName();
             if(key!="href"&&key!="src"&&key!="poster"&&key!="data"&&key!="longdesc")continue;
             if(a.value().isEmpty())continue;
-            auto l=resolve(oldOrigin,a.value());if(!l.local)continue;
-            const auto target=map(l);if(!target.local)continue;
-            if(oldOrigin==newOrigin&&target.path==l.path&&target.fragment==l.fragment)continue;
-            const auto next=relativeUrl(newOrigin,target.path,target.fragment);
+            const auto next=mappedUrl(oldOrigin,newOrigin,a.value(),map);
             if(next!=a.value()){a.setValue(next);changed=true;}
+        }
+        if(resources){
+            if(e.hasAttribute("style")){const auto before=e.attribute("style"),after=rewriteCssUrls(before,oldOrigin,newOrigin,map);if(after!=before){e.setAttribute("style",after);changed=true;}}
+            if(e.localName()=="style"){const auto before=e.text(),after=rewriteCssUrls(before,oldOrigin,newOrigin,map);if(after!=before){while(!e.firstChild().isNull())e.removeChild(e.firstChild());e.appendChild(doc.createTextNode(after));changed=true;}}
+            if(e.hasAttribute("srcset")){
+                const auto before=e.attribute("srcset");if(before.contains("data:",Qt::CaseInsensitive))fail("Набор srcset с data: требует ручной проверки.");
+                auto parts=before.split(',');for(auto &part:parts){const auto m=QRegularExpression(R"(^\s*(\S+))").match(part);if(m.hasMatch())part.replace(m.capturedStart(1),m.capturedLength(1),mappedUrl(oldOrigin,newOrigin,m.captured(1),map));}
+                const auto after=parts.join(',');if(after!=before){e.setAttribute("srcset",after);changed=true;}
+            }
         }
         if(QFileInfo(oldOrigin).path()!=QFileInfo(newOrigin).path()&&
             (e.hasAttribute("srcset")||e.attribute("style").contains("url(",Qt::CaseInsensitive)||(e.localName()=="style"&&e.text().contains("url(",Qt::CaseInsensitive))))
@@ -201,6 +231,96 @@ Edit merge(const QString &snapshot,const QString &first,const QString &second){
     rewriteOther(edit,snapshot,book,{first,second},map);edit.changes.insert(book.packagePath,xml(package));
     EpubArchive::validateXhtml(edit.changes.value(first));return edit;
 }
+Edit renameResources(const QString &snapshot,const QString &entry,const QHash<QString,QString> &newNames){
+    const auto book=EpubArchive::inspect(snapshot);QHash<QString,QString> paths;QSet<QString> occupied;
+    for(const auto &p:EpubArchive::entryPaths(snapshot))occupied.insert(p.toCaseFolded());
+    for(auto it=newNames.cbegin();it!=newNames.cend();++it){
+        const auto &r=resource(book,it.key());const auto name=it.value().trimmed();
+        if(r.archivePath.isEmpty()||name.isEmpty()||name=="."||name==".."||name.contains(QRegularExpression(R"([/\\:*?"<>|#%\x00-\x1f])"))||
+           QFileInfo(name).suffix().compare(QFileInfo(it.key()).suffix(),Qt::CaseInsensitive)!=0)fail("Укажите имя без пути с исходным расширением.");
+        const auto next=QDir::cleanPath(QFileInfo(it.key()).path()+"/"+name);if(next==it.key())continue;
+        if(occupied.contains(next.toCaseFolded()))fail("Имя ресурса уже занято. Выберите уникальные имена.");
+        occupied.insert(next.toCaseFolded());paths[it.key()]=next;
+    }
+    Edit edit;edit.target=paths.value(entry,entry);if(paths.isEmpty())return edit;
+    // Embedded font obfuscation and DRM use path-dependent metadata outside
+    // the manifest. Do not move encrypted entries without rewriting it.
+    if(EpubArchive::entryPaths(snapshot).contains("META-INF/encryption.xml")){
+        for(auto it=paths.cbegin();it!=paths.cend();++it){const auto &r=resource(book,it.key());if(!r.editable()&&r.mediaType!="text/css")fail("EPUB содержит encryption.xml: переименование бинарных ресурсов небезопасно.");}
+    }
+    auto package=parse(EpubArchive::read(snapshot,book.packagePath));
+    MapLink map=[&](Link l){if(paths.contains(l.path))l.path=paths.value(l.path);return l;};
+    rewrite(package,book.packagePath,book.packagePath,map,true);edit.changes[book.packagePath]=xml(package);
+    for(const auto &r:book.resources){
+        if(r.archivePath.isEmpty())continue;const auto old=r.archivePath,next=paths.value(old,old);
+        if(old==next&&r.mediaType!="text/css"&&!r.editable()&&r.mediaType!="application/x-dtbncx+xml"&&r.mediaType!="image/svg+xml"&&r.mediaType!="application/smil+xml")continue;
+        auto bytes=EpubArchive::read(snapshot,old);bool changed=false;
+        if(r.mediaType=="text/css"){
+            const auto before=BookTools::decodeText(bytes),after=rewriteCssUrls(before,old,next,map);
+            if(before!=after){bytes=BookTools::encodeText(after,false);changed=true;}
+        }else if(r.editable()||r.mediaType=="application/x-dtbncx+xml"||r.mediaType=="image/svg+xml"||r.mediaType=="application/smil+xml"){
+            auto doc=parse(bytes);if(rewrite(doc,old,next,map,true)){bytes=xml(doc);changed=true;}
+        }
+        if(old!=next){edit.removals.append(old);edit.additions[next]=bytes;}else if(changed)edit.changes[old]=bytes;
+    }
+    edit.resource=edit.target;return edit;
+}
+Edit renameResource(const QString &snapshot,const QString &entry,const QString &newName){return renameResources(snapshot,entry,{{entry,newName}});}
+Edit removeResources(const QString &snapshot,const QString &entry,const QStringList &paths){
+    const auto book=EpubArchive::inspect(snapshot);QSet<QString> removed(paths.begin(),paths.end()),removedIds;
+    Edit edit;edit.target=removed.contains(entry)?QString():entry;if(removed.isEmpty())return edit;
+    if(EpubArchive::entryPaths(snapshot).contains("META-INF/encryption.xml"))for(const auto &p:removed){
+        const auto &r=resource(book,p);if(!r.editable()&&r.mediaType!="text/css")fail("EPUB содержит encryption.xml: удаление бинарных ресурсов небезопасно.");
+    }
+    for(const auto &p:removed){
+        const auto &r=resource(book,p);if(nav(r)||r.mediaType=="application/x-dtbncx+xml"||r.properties.split(' ').contains("cover-image"))fail("Нельзя удалять обязательное оглавление или обложку.");
+        removedIds.insert(r.id);
+    }
+    auto package=parse(EpubArchive::read(snapshot,book.packagePath));auto m=manifest(package),sp=spine(package);
+    for(auto e=m.firstChildElement();!e.isNull();){auto next=e.nextSiblingElement();if(removedIds.contains(e.attribute("id")))m.removeChild(e);e=next;}
+    for(auto e=sp.firstChildElement();!e.isNull();){auto next=e.nextSiblingElement();if(removedIds.contains(e.attribute("idref")))sp.removeChild(e);e=next;}
+    bool hasChapter=false;for(const auto &r:book.resources)if(r.inSpine&&r.editable()&&!removed.contains(r.archivePath)){hasChapter=true;break;}
+    if(!hasChapter)fail("В книге должен остаться хотя бы один XHTML в порядке чтения.");
+    for(auto e:elements(package.documentElement())){
+        for(const auto &attribute:QStringList{"fallback","media-overlay","content"})
+            if(removedIds.contains(e.attribute(attribute)))fail("Ресурс используется в метаданных или манифесте.");
+        if(removedIds.contains(e.attribute("refines").mid(1)))fail("Ресурс используется в метаданных.");
+    }
+    QString origin=book.packagePath;
+    MapLink check=[&](Link l){if(removed.contains(l.path))throw std::runtime_error(QString("Ресурс %1 используется в %2. Сначала удалите ссылку или включите ссылающийся ресурс в выделение.").arg(l.path,origin).toStdString());return l;};
+    rewrite(package,origin,origin,check,true);
+    for(const auto &r:book.resources){
+        if(r.archivePath.isEmpty()||removed.contains(r.archivePath))continue;origin=r.archivePath;
+        if(r.mediaType=="text/css"){rewriteCssUrls(BookTools::decodeText(EpubArchive::read(snapshot,origin)),origin,origin,check);}
+        else if(r.editable()||r.mediaType=="application/x-dtbncx+xml"||r.mediaType=="image/svg+xml"||r.mediaType=="application/smil+xml"){
+            auto doc=parse(EpubArchive::read(snapshot,origin));rewrite(doc,origin,origin,check,true);
+        }
+    }
+    edit.changes[book.packagePath]=xml(package);edit.removals=paths;return edit;
+}
+Edit elementProperties(const QString &snapshot,const QString &entry,const QVariantList &path,const QString &tag,const QVariantMap &properties){
+    const auto book=EpubArchive::inspect(snapshot);resource(book,entry);
+    auto doc=parse(EpubArchive::read(snapshot,entry));auto e=locate(body(doc),path);
+    if(path.isEmpty()||e.localName()!=tag)fail("Элемент изменился. Выберите его ещё раз.");
+    const auto old=e.attribute("id"),id=properties.value("id").toString().trimmed();
+    if(id!=old&&!id.isEmpty()&&(ids(doc.documentElement()).contains(id)||id.contains(QRegularExpression(R"(\s|#|[\x00-\x1f])"))))fail("ID уже используется или содержит недопустимые символы.");
+    if(!old.isEmpty()&&old!=id&&id.isEmpty())fail("Чтобы не потерять ссылки, существующий ID можно переименовать, но нельзя удалить этим инструментом.");
+    Edit edit;edit.target=entry;
+    if(!old.isEmpty()&&old!=id){
+        MapLink map=[&](Link l){if(l.path==entry&&l.fragment==old)l.fragment=id;return l;};
+        rewrite(doc,entry,entry,map);rewriteOther(edit,snapshot,book,{entry},map);
+        auto package=parse(EpubArchive::read(snapshot,book.packagePath));if(rewrite(package,book.packagePath,book.packagePath,map))edit.changes[book.packagePath]=xml(package);
+        for(auto n:elements(doc.documentElement()))for(const auto &key:QStringList{"headers","aria-labelledby","aria-describedby","aria-controls","for"}){
+            if(!n.hasAttribute(key))continue;auto values=n.attribute(key).split(QRegularExpression("\\s+"),Qt::SkipEmptyParts);
+            if(values.contains(old)){values.replaceInStrings(QRegularExpression("^"+QRegularExpression::escape(old)+"$"),id);n.setAttribute(key,values.join(' '));}
+        }
+    }
+    for(const auto &key:QStringList{"id","className","title","style"})if(properties.contains(key)){
+        const auto attr=key=="className"?QString("class"):key;
+        const auto v=key=="id"?id:properties.value(key).toString();if(v.isEmpty())e.removeAttribute(attr);else e.setAttribute(attr,v);
+    }
+    edit.changes[entry]=xml(doc);if(!edit.changes.contains(book.packagePath))edit.changes[book.packagePath]=EpubArchive::read(snapshot,book.packagePath);return edit;
+}
 Edit addImage(const QString &snapshot,const QString &entry,const QString &name,const QByteArray &bytes,const QString &mime){
     if(bytes.isEmpty()||bytes.size()>64*1024*1024||!(mime=="image/png"||mime=="image/jpeg"||mime=="image/gif"))fail("Unsupported or oversized image");
     auto book=EpubArchive::inspect(snapshot);resource(book,entry);
@@ -222,6 +342,7 @@ Edit globalStyles(const QString &snapshot,const QString &entry){
         edit.changes.insert(book.packagePath,xml(package));
         QByteArray css="/* BookForge: common element styles */\n";
         for(const auto &selector:QStringList{"body","p","h1","h2","h3","h4","h5","h6","blockquote","li","a","img","figcaption","caption","table","td","th",".bf-image-caption",".bf-table-title",".bf-navigation"})css+=selector.toUtf8()+" {\n}\n";
+        css.replace(".bf-navigation {\n}"," .bf-navigation {\n  background-color: #e7f2ff;\n  border: 1px solid #9abfdf;\n  border-radius: 10px;\n  font-family: 'Google Sans', Arial, sans-serif;\n  padding: 0.7em 1em;\n}");
         edit.additions.insert(path,css);
     }
     if(!edit.additions.contains(path)){
@@ -267,6 +388,10 @@ Edit globalRule(const QString &snapshot,const QString &entry,const QString &from
     if(QRegularExpression("^(?:p|h[1-6]|li|caption|figcaption|blockquote|\\.[\\p{L}_][\\p{L}\\p{N}_-]*)$").match(selector.trimmed()).hasMatch()){
         QList<BookTools::CssProperty> font;for(const auto &p:props)if(p.name=="font-family"||p.name=="font-size")font.append(p);
         upsert(selector.trimmed()+" :where(a, span, font):not([data-bf-style])",font,remove||font.isEmpty());
+        if(selector.trimmed()=="p"){
+            upsert(":where(ol, ul) > li",font,remove||font.isEmpty());
+            upsert(":where(ol, ul) > li :where(a, span, font):not([data-bf-style])",font,remove||font.isEmpty());
+        }
     }
     const auto bytes=BookTools::encodeText(text,false);
     if(edit.additions.contains(edit.resource))edit.additions[edit.resource]=bytes;else edit.changes[edit.resource]=bytes;
@@ -280,6 +405,8 @@ QList<Target> linkTargets(const QByteArray &xhtml){
         QString title=e.text().simplified();if(tag=="img")title=e.attribute("alt").isEmpty()?e.attribute("src"):e.attribute("alt");
         if(tag=="table"){auto c=child(e,"caption");if(!c.isNull())title=c.text().simplified();}
         if(title.isEmpty())title=e.attribute("id");
+        if(title.isEmpty())title="(пустой "+tag.toUpper()+")";
+        if(!e.attribute("id").isEmpty()&&title!=e.attribute("id"))title+="  [#"+e.attribute("id")+"]";
         QVariantList path;for(auto n=e;n!=b;n=n.parentNode().toElement()){int i=0;for(auto prev=n.previousSiblingElement();!prev.isNull();prev=prev.previousSiblingElement())++i;path.prepend(i);}
         out.append({tag,title.left(140),e.attribute("id"),path});
     }return out;
@@ -299,7 +426,12 @@ QHash<QString,QByteArray> navigation(const EpubBook &book,const std::function<QB
         docs.insert(path,d);
     }
     QHash<QString,QByteArray> result;
-    if(!enabled){for(const auto &path:changed)result[path]=xml(docs[path]);return result;}
+    if(!enabled){
+        for(const auto &path:all){auto &d=docs[path];auto head=child(d.documentElement(),"head");
+            for(auto e=head.firstChildElement();!e.isNull();){auto next=e.nextSiblingElement();if(e.localName()=="style"&&e.attribute("id")=="bf-navigation-defaults"){head.removeChild(e);changed.insert(path);}e=next;}
+        }
+        for(const auto &path:changed)result[path]=xml(docs[path]);return result;
+    }
     if(order.isEmpty())return result;
     QList<Head> headings;QList<int> stack;
     auto uniqueAnchor=[](QDomElement root,const QString &stem){auto used=ids(root);auto id=stem;int i=2;while(used.contains(id))id=stem+"-"+QString::number(i++);return id;};
@@ -318,18 +450,31 @@ QHash<QString,QByteArray> navigation(const EpubBook &book,const std::function<QB
             rootId=e.attribute("id");if(rootId.isEmpty()){rootId=uniqueAnchor(d.documentElement(),"navigation");e.setAttribute("id",rootId);changed.insert(rootPath);}if(e.attributeNS("http://www.idpf.org/2007/ops","type").split(' ').contains("toc"))break;
         }
     }
+    const QString navigationCss=QString::fromUtf8(R"CSS(
+/* BookForge navigation defaults — override with .bf-navigation in the CSS editor */
+.bf-navigation { margin: 0.8em 0 1.4em; padding: 0.7em 1em; background-color: #e7f2ff; color: #123d66; border: 1px solid #9abfdf; border-radius: 10px; font-family: 'Google Sans', Arial, sans-serif !important; font-size: 0.95em; }
+.bf-navigation p, .bf-navigation ul, .bf-navigation li { margin: 0.3em 0; padding: 0; text-align: left !important; font-family: inherit !important; font-size: inherit; }
+.bf-navigation ul { list-style: none; }
+.bf-navigation a { color: #123d66; font-family: inherit !important; text-decoration: none; }
+.bf-navigation a:hover { text-decoration: underline; }
+)CSS");
+    for(const auto &path:order){
+        auto &d=docs[path];auto head=child(d.documentElement(),"head");bool found=false;
+        for(auto e=head.firstChildElement();!e.isNull();e=e.nextSiblingElement())if(e.localName()=="style"&&e.attribute("id")=="bf-navigation-defaults"){found=true;break;}
+        if(!found){auto style=d.createElementNS(xhtmlNs,"style");style.setAttribute("id","bf-navigation-defaults");style.setAttribute("type","text/css");style.appendChild(d.createTextNode(navigationCss));head.insertBefore(style,head.firstChild());changed.insert(path);}
+    }
     auto makeLink=[](QDomDocument &d,QDomElement parent,const QString &href,const QString &text){auto a=d.createElementNS(xhtmlNs,"a");a.setAttribute("href",href);a.appendChild(d.createTextNode(text));parent.appendChild(a);};
     auto block=[](QDomDocument &d){auto div=d.createElementNS(xhtmlNs,"div");div.setAttribute("class","bf-navigation");div.setAttribute("data-bf-navigation","1");return div;};
     if(rootId.isEmpty()){
         rootPath=order.first();auto &d=docs[rootPath];rootId=uniqueAnchor(d.documentElement(),"navigation");auto div=block(d);div.setAttribute("id",rootId);
-        auto ul=d.createElementNS(xhtmlNs,"ul");for(const auto &h:headings)if(h.parent<0){auto li=d.createElementNS(xhtmlNs,"li");makeLink(d,li,relativeUrl(rootPath,h.path,h.id),h.text);ul.appendChild(li);}
+        auto ul=d.createElementNS(xhtmlNs,"ul");for(const auto &h:headings)if(h.parent<0){auto li=d.createElementNS(xhtmlNs,"li");makeLink(d,li,relativeUrl(rootPath,h.path,h.id),QString::fromUtf8("→ ")+h.text);ul.appendChild(li);}
         div.appendChild(ul);auto b=body(d);b.insertBefore(div,b.firstChild());changed.insert(rootPath);
     }
     for(const auto &h:headings){
         auto &d=docs[h.path];auto div=block(d),p=d.createElementNS(xhtmlNs,"p");
         const QString up=h.parent<0?relativeUrl(h.path,rootPath,rootId):relativeUrl(h.path,headings[h.parent].path,headings[h.parent].id);
         makeLink(d,p,up,QString::fromUtf8("↑ Наверх"));div.appendChild(p);
-        if(!h.children.isEmpty()){auto ul=d.createElementNS(xhtmlNs,"ul");for(int i:h.children){const auto &child=headings[i];auto li=d.createElementNS(xhtmlNs,"li");makeLink(d,li,relativeUrl(h.path,child.path,child.id),child.text);ul.appendChild(li);}div.appendChild(ul);}
+        if(!h.children.isEmpty()){auto ul=d.createElementNS(xhtmlNs,"ul");for(int i:h.children){const auto &child=headings[i];auto li=d.createElementNS(xhtmlNs,"li");makeLink(d,li,relativeUrl(h.path,child.path,child.id),QString::fromUtf8("→ ")+child.text);ul.appendChild(li);}div.appendChild(ul);}
         h.element.parentNode().insertAfter(div,h.element);changed.insert(h.path);
     }
     for(const auto &path:changed){const auto bytes=xml(docs[path]);if(bytes!=originals[path])result[path]=bytes;}

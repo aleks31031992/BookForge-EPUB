@@ -41,6 +41,9 @@
 #include <QSettings>
 #include <QVBoxLayout>
 #include <QListWidget>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QSet>
 #include <QWebEngineView>
 #include <stdexcept>
 
@@ -111,6 +114,61 @@ void MainWindow::mergeChapter(bool previous){
     const QString first=order[qMin(i,j)],second=order[qMax(i,j)];
     if(QMessageBox::question(this,tr("Объединить XHTML"),tr("Объединить %1 и %2 в один файл? Ссылки будут перенаправлены.").arg(QFileInfo(first).fileName(),QFileInfo(second).fileName()))!=QMessageBox::Yes)return;
     performStructure([first,second](const QString &p){return BookStructure::merge(p,first,second);});
+}
+QStringList MainWindow::selectedResources() const{
+    QSet<QString> seen;QStringList paths;
+    for(auto *item:tree_->selectedItems()){
+        auto data=item->data(0,Qt::UserRole);if(!data.isValid())continue;
+        const auto path=book_.resources.at(data.toInt()).archivePath;
+        if(!path.isEmpty()&&!seen.contains(path)){seen.insert(path);paths.append(path);}
+    }
+    return paths;
+}
+void MainWindow::renameSelectedResources(){
+    if(!session_||busy_||sourceEditing_)return;
+    const auto paths=selectedResources();if(paths.isEmpty())return;
+    QDialog dlg(this);dlg.setWindowTitle(tr("Переименовать ресурсы"));dlg.resize(700,420);auto *layout=new QVBoxLayout(&dlg);
+    auto *hint=new QLabel(tr("Введите уникальные имена с исходными расширениями. Ссылки и манифест будут обновлены вместе."),&dlg);hint->setWordWrap(true);layout->addWidget(hint);
+    auto *table=new QTableWidget(paths.size(),2,&dlg);table->setHorizontalHeaderLabels({tr("Текущий путь"),tr("Новое имя")});table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);layout->addWidget(table,1);
+    for(int i=0;i<paths.size();++i){auto *old=new QTableWidgetItem(paths[i]);old->setFlags(old->flags()&~Qt::ItemIsEditable);table->setItem(i,0,old);table->setItem(i,1,new QTableWidgetItem(QFileInfo(paths[i]).fileName()));}
+    auto *form=new QFormLayout;auto *prefix=new QLineEdit(&dlg);prefix->setPlaceholderText(tr("Например: image-"));form->addRow(tr("Префикс"),prefix);auto *number=new QPushButton(tr("Нумеровать выделенные"),&dlg);form->addRow(number);layout->addLayout(form);
+    connect(number,&QPushButton::clicked,&dlg,[table,prefix,paths]{for(int i=0;i<paths.size();++i){const auto ext=QFileInfo(paths[i]).suffix();table->item(i,1)->setText(prefix->text()+QString("%1").arg(i+1,3,10,QChar('0'))+(ext.isEmpty()?QString():"."+ext));}});
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dlg);layout->addWidget(buttons);connect(buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+    if(dlg.exec()!=QDialog::Accepted)return;
+    QHash<QString,QString> names;for(int i=0;i<paths.size();++i)names[paths[i]]=table->item(i,1)->text();
+    const auto entry=active_.isEmpty()?sourcePath_:active_;
+    performStructure([entry,names](const QString &p){return BookStructure::renameResources(p,entry,names);});
+}
+void MainWindow::deleteSelectedResources(){
+    if(!session_||busy_||sourceEditing_)return;
+    const auto paths=selectedResources();if(paths.isEmpty())return;
+    if(QMessageBox::question(this,tr("Удаление ресурсов"),tr("Удалить %1 выбранных ресурсов из черновика EPUB? Ссылки в оставшихся файлах будут проверены. Связанные ресурсы не удаляются.").arg(paths.size()),QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
+    const auto entry=active_.isEmpty()?sourcePath_:active_;
+    performStructure([entry,paths](const QString &p){return BookStructure::removeResources(p,entry,paths);});
+}
+void MainWindow::renameChapter(const QString &entry){
+    if(!session_||busy_||sourceEditing_)return;
+    bool ok=false;const auto name=QInputDialog::getText(this,tr("Переименовать XHTML"),tr("Новое имя файла"),QLineEdit::Normal,QFileInfo(entry).fileName(),&ok);
+    if(ok&&!name.isEmpty())performStructure([entry,name](const QString &p){return BookStructure::renameResource(p,entry,name);});
+}
+void MainWindow::selectElementProperties(const QString &tag){
+    if(!ready_||busy_||sourceEditing_)return;
+    auto a=args({tag});const auto token=generation_;
+    page_->runJavaScript("BookForge.elementProperties(..."+a+")",world,[g=QPointer<MainWindow>(this),token](const QVariant &v){
+        if(g&&g->generation_==token){if(v.toMap().isEmpty())g->showError(g->tr("Установите курсор на нужный элемент."));else g->editElementProperties(v.toMap());}
+    });
+}
+void MainWindow::editElementProperties(const QVariantMap &m){
+    const auto tag=m.value("tag").toString(),entry=active_;const auto path=m.value("path").toList();
+    if(path.isEmpty()||!ready_||busy_)return;
+    QDialog dlg(this);dlg.setWindowTitle(tr("Свойства <%1>").arg(tag));auto *form=new QFormLayout(&dlg);
+    auto field=[&](const QString &label,const QString &key){auto *f=new QLineEdit(m.value(key).toString(),&dlg);form->addRow(label,f);return f;};
+    auto *id=field(tr("Идентификатор (ID)"),"id"),*klass=field(tr("Класс CSS"),"className"),*title=field(tr("Подсказка"),"title"),*style=field(tr("Стиль CSS"),"style");
+    id->setPlaceholderText(tr("Например: table-12"));auto *hint=new QLabel(tr("При переименовании ID ссылки внутри книги обновляются."),&dlg);hint->setWordWrap(true);form->addRow(hint);
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dlg);form->addRow(buttons);connect(buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+    if(dlg.exec()!=QDialog::Accepted)return;
+    QVariantMap properties{{"id",id->text()},{"className",klass->text()},{"title",title->text()},{"style",style->text()}};
+    performStructure([entry,path,tag,properties](const QString &p){return BookStructure::elementProperties(p,entry,path,tag,properties);},[this,path,tag](const BookStructure::Edit &){pendingSourceElement_={{"path",path},{"tag",tag},{"select",false}};});
 }
 void MainWindow::insertPicture(){
     if(!ready_||busy_||sourceEditing_)return;
@@ -185,7 +243,7 @@ void MainWindow::showElementMenu(const QPoint &position){
             auto *rows=menu.addMenu(self->tr("Строки и столбцы"));for(const auto &id:QStringList{"table:rowBefore","table:rowAfter","table:rowDelete","table:colBefore","table:colAfter","table:colDelete"})from(rows,id);
             auto *align=menu.addMenu(self->tr("Выравнивание ячеек"));for(const auto &id:QStringList{"table:alignLeft","table:alignCenter","table:alignRight","table:alignTop","table:alignMiddle","table:alignBottom"})from(align,id);
             auto *cells=menu.addMenu(self->tr("Ячейки"));for(const auto &id:QStringList{"table:mergeRight","table:mergeDown","table:split","table:cellColor","table:cellPadding","table:cellBorder"})from(cells,id);
-            menu.addAction(self->tr("Ширина таблицы…"),self,&MainWindow::editTableWidth);
+            menu.addAction(self->tr("Ширина таблицы…"),self,&MainWindow::editTableWidth);menu.addAction(self->tr("ID и свойства всей таблицы…"),self,[self]{self->selectElementProperties("table");});
             from(&menu,"table:joinPrevious");from(&menu,"table:joinNext");from(&menu,"table:delete");menu.addSeparator();
         }
         if(m.value("image").toBool()){
@@ -196,7 +254,7 @@ void MainWindow::showElementMenu(const QPoint &position){
             auto *format=menu.addMenu(self->tr("Формат текста"));for(const auto &id:QStringList{"bold","italic","underline","strikeThrough","subscript","superscript","foreColor","hiliteColor","removeFormat"})from(format,id);
             auto *type=menu.addMenu(self->tr("Тип абзаца"));direct(type,self->tr("Абзац"),"formatBlock","p");for(int i=1;i<=6;++i)direct(type,self->tr("Заголовок H%1").arg(i),"formatBlock","h"+QString::number(i));direct(type,self->tr("Цитата"),"formatBlock","blockquote");
             auto *alignment=menu.addMenu(self->tr("Выравнивание"));for(const auto &id:QStringList{"justifyLeft","justifyCenter","justifyRight","justifyFull","indent","outdent"})from(alignment,id);
-            auto *list=menu.addMenu(self->tr("Список"));from(list,"insertOrderedList");from(list,"insertUnorderedList");
+            auto *list=menu.addMenu(self->tr("Список"));from(list,"insertOrderedList");from(list,"insertUnorderedList");from(list,"continueNumbering");from(list,"restartNumbering");from(list,"nestBullets");
             for(const auto &pair:QList<QPair<QString,QString>>{{"disc",self->tr("● Круг")},{"circle",self->tr("○ Пустой круг")},{"square",self->tr("■ Квадрат")},{"triangle",self->tr("▸ Треугольник")},{"diamond",self->tr("◆ Ромб")},{"arrow",self->tr("➜ Стрелка")}})direct(list,pair.second,"listMarker",pair.first);
             from(&menu,"paragraphBorder");from(&menu,"paragraphBackground");
             if(m.value("link").toBool()){
@@ -206,13 +264,7 @@ void MainWindow::showElementMenu(const QPoint &position){
             auto *insert=menu.addMenu(self->tr("Вставить"));from(insert,"insertPicture");from(insert,"insertHorizontalRule");insert->addAction(self->tr("Таблица…"),self,&MainWindow::insertTable);insert->addAction(self->tr("Ссылка…"),self,&MainWindow::createLink);
         }
         if(tag!="body"){
-            menu.addSeparator();menu.addAction(self->tr("Свойства элемента <%1>…").arg(tag),self,[self,m,tag]{
-                QDialog dlg(self);dlg.setWindowTitle(self->tr("Свойства <%1>").arg(tag));auto *form=new QFormLayout(&dlg);
-                auto field=[&](const QString &label,const QString &key){auto *f=new QLineEdit(m.value(key).toString(),&dlg);form->addRow(label,f);return f;};
-                auto *id=field(self->tr("Идентификатор (id)"),"id"),*klass=field(self->tr("Класс CSS"),"className"),*title=field(self->tr("Подсказка"),"title"),*style=field(self->tr("Стиль CSS"),"style");
-                auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dlg);form->addRow(buttons);QObject::connect(buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);QObject::connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
-                if(dlg.exec()==QDialog::Accepted)self->command("contextProperties",QVariantMap{{"id",id->text()},{"className",klass->text()},{"title",title->text()},{"style",style->text()}});
-            });
+            menu.addSeparator();menu.addAction(self->tr("ID и свойства элемента <%1>…").arg(tag),self,[self,m]{self->editElementProperties(m);});
             if(!m.value("table").toBool()&&!m.value("image").toBool()&&!m.value("rule").toBool())menu.addAction(self->tr("Удалить элемент <%1>…").arg(tag),self,[self]{if(QMessageBox::question(self,self->tr("Удалить элемент"),self->tr("Удалить элемент вместе с содержимым?"))==QMessageBox::Yes)self->command("contextDelete");});
         }
         menu.exec(screen);

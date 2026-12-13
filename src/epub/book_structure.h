@@ -3,6 +3,7 @@
 #include "book_tools.h"
 #include <QHash>
 #include <QVariantList>
+#include <QVariantMap>
 #include <functional>
 
 namespace BookStructure {
@@ -17,6 +18,10 @@ QList<Issue> validate(const QString &snapshot);
 QString relativeUrl(const QString &from,const QString &to,const QString &fragment={});
 Edit split(const QString &snapshot,const QString &entry,const QVariantList &elementPath,const QString &tag);
 Edit merge(const QString &snapshot,const QString &first,const QString &second);
+Edit renameResource(const QString &snapshot,const QString &entry,const QString &newName);
+Edit renameResources(const QString &snapshot,const QString &entry,const QHash<QString,QString> &newNames);
+Edit removeResources(const QString &snapshot,const QString &entry,const QStringList &paths);
+Edit elementProperties(const QString &snapshot,const QString &entry,const QVariantList &path,const QString &tag,const QVariantMap &properties);
 Edit addImage(const QString &snapshot,const QString &entry,const QString &name,const QByteArray &bytes,const QString &mime);
 Edit globalStyles(const QString &snapshot,const QString &entry);
 Edit globalRule(const QString &snapshot,const QString &entry,const QString &from,const QString &selector,QList<BookTools::CssProperty> props,bool remove);

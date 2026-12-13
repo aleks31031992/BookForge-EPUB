@@ -63,6 +63,16 @@ private:
     void splitChapter();
     void mergeChapter(bool previous);
     void insertPicture();
+    void renameChapter(const QString &entry);
+    QStringList selectedResources() const;
+    void renameSelectedResources();
+    void deleteSelectedResources();
+    void editElementProperties(const QVariantMap &element);
+    void selectElementProperties(const QString &tag);
+    void spellCheck();
+    void sendToKindle();
+    void downloadUpdate(const QUrl &url,const QByteArray &digest,qint64 size);
+    bool updateDownloading_=false;
     void globalStyleEditor();
     void editBorder();
     void editTableWidth();

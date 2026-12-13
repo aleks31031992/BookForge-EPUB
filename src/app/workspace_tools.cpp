@@ -49,6 +49,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QVersionNumber>
+#include <QStandardPaths>
 #include <QWebEngineScript>
 #include <QWebEngineView>
 #include <QMap>
@@ -69,12 +70,17 @@ QString metadataValue(const QByteArray &data,const QString &name){
     for(const auto &f:BookTools::metadata(data))if(f.name==name)return f.value;
     return {};
 }
+QString sourceText(QString s){s.replace("\r\n","\n");s.replace('\r','\n');return s;}
 bool sameMatch(const BookTools::Match &a,const BookTools::Match &b){return a.segment==b.segment&&a.offset==b.offset&&a.length==b.length&&a.matched==b.matched;}
 }
 void MainWindow::buildWorkspaceTools(QMenu *file,QMenu *edit,QMenu *view,QToolBar *top){
     recentMenu_=new QMenu(tr("Открыть недавние"),file);recentMenu_->setObjectName("recentBooks");file->insertMenu(save_,recentMenu_);
     connect(recentMenu_,&QMenu::aboutToShow,this,&MainWindow::refreshRecent);refreshRecent();
     auto *bookMenu=menuBar()->addMenu(tr("Книга"));
+    bookMenu->addAction(tr("Переименовать выделенные ресурсы…"),this,&MainWindow::renameSelectedResources);
+    bookMenu->addAction(tr("Удалить выделенные ресурсы…"),this,&MainWindow::deleteSelectedResources);
+    bookMenu->addAction(tr("Отправить на Kindle…"),this,&MainWindow::sendToKindle);
+    edit->addAction(tr("Проверить орфографию…"),QKeySequence("F6"),this,&MainWindow::spellCheck);
     metadataAction_=bookMenu->addAction(tr("Метаданные книги…"),QKeySequence("Ctrl+Shift+M"),this,&MainWindow::editMetadata);
     validatorAction_=bookMenu->addAction(tr("Проверить EPUB…"),QKeySequence("F7"),this,&MainWindow::validateBook);validatorAction_->setObjectName("validatorAction");top->insertAction(settingsAction_,validatorAction_);addIconAction("validate",validatorAction_);
     metadataAction_->setObjectName("metadataAction");top->insertAction(settingsAction_,metadataAction_);addIconAction("metadata",metadataAction_);
@@ -142,6 +148,8 @@ void MainWindow::buildWorkspaceTools(QMenu *file,QMenu *edit,QMenu *view,QToolBa
             }else if(b||i)g->command("localStyle",QVariantMap{{"inline",i},{"css",i?in->text():block->text()}});
         });
     });
+    auto *props=new QPushButton(tr("ID / свойства…"),textStyleBar_);textStyleBar_->addWidget(props);connect(props,&QPushButton::clicked,this,[this]{selectElementProperties("block");});
+    auto *span=new QPushButton(tr("SPAN…"),textStyleBar_);textStyleBar_->addWidget(span);connect(span,&QPushButton::clicked,this,[this]{selectElementProperties("span");});
     textStyleBar_->hide();
     searchDialog_=new QDialog(this,Qt::Tool);searchDialog_->setWindowTitle(tr("Поиск и замена"));searchDialog_->setObjectName("searchDialog");searchDialog_->resize(700,395);
     auto *panel=searchDialog_;auto *layout=new QVBoxLayout(panel);layout->setContentsMargins(8,6,8,6);
@@ -178,6 +186,10 @@ void MainWindow::buildWorkspaceTools(QMenu *file,QMenu *edit,QMenu *view,QToolBa
     auto *help=menuBar()->addMenu(tr("Справка"));
     help->addAction(tr("О программе BookForge EPUB…"),this,&MainWindow::showAbout);
     help->addAction(tr("Проверить обновления…"),this,[this]{checkUpdates(true);});
+    help->addAction(tr("Журнал работы программы…"),this,[this]{
+        const auto folder=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/logs";
+        QDir().mkpath(folder);QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+    });
     help->addAction(tr("Проект на GitHub"),this,[]{QDesktopServices::openUrl(QUrl(repository));});
 }
 void MainWindow::rememberRecent(const QString &path){
@@ -259,7 +271,7 @@ void MainWindow::refreshStyles(){
 void MainWindow::updateTextStyles(const QVariantMap &info){
     if(!textStyleBar_)return;
     textStyleBar_->setVisible(!info.value("tag").toString().isEmpty());
-    textStyleInfo_->setText(info.value("tag").toString().toUpper());textStyleInfo_->setToolTip(tr("CSS абзаца: %1\nCSS текста: %2").arg(info.value("blockStyle").toString(),info.value("inlineStyle").toString()));
+    textStyleInfo_->setText(info.value("tag").toString().toUpper()+(info.value("inlineTag").toString().isEmpty()?QString():(" · "+info.value("inlineTag").toString().toUpper())));textStyleInfo_->setToolTip(tr("CSS абзаца: %1\nCSS текста: %2").arg(info.value("blockStyle").toString(),info.value("inlineStyle").toString()));
     for(auto pair:{qMakePair(blockStyleClass_,QString("blockClass")),qMakePair(inlineStyleClass_,QString("inlineClass"))}){
         auto *box=pair.first;if(box->hasFocus()||box->lineEdit()->hasFocus()||box->view()->isVisible())continue;
         QSignalBlocker b(box);box->setCurrentText(info.value(pair.second).toString());
@@ -307,7 +319,19 @@ void MainWindow::checkUpdates(bool manual){
         if(!match.hasMatch()||obj.value("draft").toBool()||obj.value("prerelease").toBool()){if(manual)QMessageBox::information(this,tr("Обновления"),tr("Не найден стабильный релиз с номером версии."));return;}
         const auto current=QVersionNumber::fromString(QString::fromLatin1(BOOKFORGE_VERSION)),latest=QVersionNumber::fromString(match.captured(1));
         if(QVersionNumber::compare(latest,current)>0){
-            if(QMessageBox::question(this,tr("Доступно обновление"),tr("BookForge EPUB %1 доступна на GitHub. Установлена %2.\nОткрыть страницу релиза?").arg(latest.toString(),current.toString()))==QMessageBox::Yes)QDesktopServices::openUrl(QUrl(releasePage));
+            const auto expected=QString("BookForge-EPUB-%1-Setup-x64.exe").arg(latest.toString());
+            for(const auto &value:obj.value("assets").toArray()){
+                const auto a=value.toObject();if(a.value("name").toString()!=expected)continue;
+                const QUrl url(a.value("browser_download_url").toString());const auto digest=a.value("digest").toString();
+                const auto size=a.value("size").toInteger();
+                const auto prefix=QString("/aleks31031992/BookForge-EPUB/releases/download/");
+                if(url.scheme()!="https"||url.host()!="github.com"||!url.path().startsWith(prefix)||!url.path().endsWith("/"+expected)||
+                   !QRegularExpression("^sha256:[0-9a-fA-F]{64}$").match(digest).hasMatch()||size<=0)continue;
+                if(QMessageBox::question(this,tr("Доступно обновление"),tr("BookForge EPUB %1 (установлена %2). Скачать и установить прямо из редактора?").arg(latest.toString(),current.toString()))==QMessageBox::Yes)
+                    downloadUpdate(url,QByteArray::fromHex(digest.mid(7).toLatin1()),size);
+                return;
+            }
+            if(QMessageBox::question(this,tr("Доступно обновление"),tr("Для версии %1 не найден установщик с контрольной суммой. Открыть официальный релиз GitHub?").arg(latest.toString()))==QMessageBox::Yes)QDesktopServices::openUrl(QUrl(releasePage));
         }else if(manual)QMessageBox::information(this,tr("Обновления"),tr("Установлена актуальная версия %1.").arg(current.toString()));
     });
 }
@@ -355,7 +379,7 @@ void MainWindow::scanSearch(int operation){
             if(code?!r.sourceEditable():!r.editable())continue;
             seen.insert(r.archivePath);
             QStringList segments;
-            try{if(sourceEditing_)segments={source_->toPlainText()};else if(code)segments={BookTools::decodeText(resourceBytes(r.archivePath))};else segments=BookTools::visualSegments(resourceBytes(r.archivePath));}
+            try{if(sourceEditing_)segments={source_->toPlainText()};else if(code)segments={sourceText(BookTools::decodeText(resourceBytes(r.archivePath)))};else segments=BookTools::visualSegments(resourceBytes(r.archivePath));}
             catch(...){++skipped;continue;}
             for(const auto &m:BookTools::find(segments,re,replacement,regex,20000-int(hits.size())))hits.append({r.archivePath,m,code});
         }
@@ -378,20 +402,22 @@ void MainWindow::scanSearch(int operation){
         if(sourceEditing_){
             const auto before=source_->toPlainText();const auto after=BookTools::replaceSource(before,edits.first());
             QTextCursor cursor(source_->document());cursor.beginEditBlock();cursor.select(QTextCursor::Document);cursor.insertText(after);cursor.endEditBlock();source_->setTextCursor(cursor);
-            resetSearch();searchStatus_->setText(tr("Заменено: %1 • Примените код для сохранения изменений.").arg(selected.size()));return;
+            resetSearch();sourceTimer_->start();searchStatus_->setText(tr("Заменено: %1 • XHTML проверяется автоматически.").arg(selected.size()));return;
         }
         if(stylesPanel_&&!stylesPanel_->confirmDiscard())return;
         // Validate every replacement before touching the session. All-or-nothing.
-        QHash<QString,QByteArray> staged;
+        QHash<QString,QByteArray> staged;QStringList invalid;
         for(auto it=edits.cbegin();it!=edits.cend();++it){
             const auto old=resourceBytes(it.key());QByteArray next;
             if(code){const bool xhtml=std::any_of(book_.resources.cbegin(),book_.resources.cend(),[&](const EpubResource &r){return r.archivePath==it.key()&&r.editable();});
-                next=BookTools::encodeText(BookTools::replaceSource(BookTools::decodeText(old),it.value()),xhtml);if(xhtml)EpubArchive::validateXhtml(next);
+                next=BookTools::encodeText(BookTools::replaceSource(sourceText(BookTools::decodeText(old)),it.value()),xhtml);
+                if(xhtml)try{EpubArchive::validateXhtml(next);}catch(...){invalid.append(it.key());}
             }else next=BookTools::replaceVisual(old,it.value());
             staged.insert(it.key(),next);
         }
-        for(auto it=staged.cbegin();it!=staged.cend();++it){drafts_[it.key()]=it.value();handler_->setDraft(it.key(),it.value());}
-        unsaved_=true;resetSearch();refreshStyles();loadResource(currentItem_);searchStatus_->setText(tr("Заменено: %1 в %2 файлах • Сохраните EPUB.").arg(selected.size()).arg(edits.size()));
+        if(!invalid.isEmpty()&&QMessageBox::question(this,tr("Промежуточная замена"),tr("%1 XHTML временно будут некорректны. Оставить код в черновиках для следующей замены? EPUB не сохранится, пока все теги не исправлены.").arg(invalid.size()))!=QMessageBox::Yes)return;
+        for(auto it=staged.cbegin();it!=staged.cend();++it){drafts_[it.key()]=it.value();if(!invalid.contains(it.key()))handler_->setDraft(it.key(),it.value());}
+        unsaved_=true;resetSearch();refreshStyles();loadResource(currentItem_);searchStatus_->setText(invalid.isEmpty()?tr("Заменено: %1 в %2 файлах • Сохраните EPUB.").arg(selected.size()).arg(edits.size()):tr("Заменено: %1 • %2 XHTML требуют следующей замены. EPUB пока не сохранится.").arg(selected.size()).arg(invalid.size()));
     }catch(const std::exception &e){resetSearch();searchStatus_->setText(tr("Поиск / замена: %1").arg(QString::fromUtf8(e.what())));}
 }
 void MainWindow::chooseSearchHit(int index){

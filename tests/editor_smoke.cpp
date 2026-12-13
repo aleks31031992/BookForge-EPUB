@@ -178,11 +178,29 @@ int main(int argc, char **argv) {
         require(EpubArchive::read(stylesTarget,entry).count("xmlns=\"http://www.w3.org/1999/xhtml\"")==1,"Redundant default namespace declarations remain");
         const auto overrideRule=BookStructure::globalRule(stylesTarget,entry,global.resource,"p",{{"font-family","serif"}},false);
         require(overrideRule.changes.value(global.resource).contains("font-family: serif !important"),"Global paragraph override missing");
+        require(overrideRule.changes.value(global.resource).contains(":where(ol, ul) > li"),"List font inheritance missing");
+        const auto rename=BookStructure::renameResource(source,book.resources[1].archivePath,"renamed chapter.xhtml");
+        const auto renamedTarget=dir.filePath("renamed.epub");
+        EpubArchive::saveStructure(source,renamedTarget,rename.changes,rename.additions,rename.removals);
+        require(EpubArchive::read(renamedTarget,entry).contains("renamed%20chapter.xhtml#target"),"File rename broke incoming link");
+        const auto renameId=BookStructure::elementProperties(renamedTarget,rename.target,{0},"p",{{"id","new-anchor"}});
+        require(renameId.changes.value(entry).contains("renamed%20chapter.xhtml#new-anchor"),"ID rename did not update incoming link");
+        const auto multi=BookStructure::renameResources(source,entry,{{book.resources[1].archivePath,"section.xhtml"},{"OPS/styles/style.css","common.css"}});
+        require(multi.changes.value(entry).contains("section.xhtml#target")&&multi.changes.value(entry).contains("../styles/common.css"),"Batch rename missed resource links");
+        bool protectedRemoval=false;try{BookStructure::removeResources(source,entry,{"OPS/styles/style.css"});}catch(...){protectedRemoval=true;}
+        require(protectedRemoval,"Deletion allowed linked stylesheet");
+        const auto added=BookStructure::addImage(source,entry,"unused.png",QByteArray("fixture-image"),"image/png");
+        const auto withUnused=dir.filePath("with-unused.epub");EpubArchive::saveStructure(source,withUnused,added.changes,added.additions,added.removals);
+        const auto removed=BookStructure::removeResources(withUnused,entry,{added.resource});
+        const auto cleaned=dir.filePath("cleaned.epub");EpubArchive::saveStructure(withUnused,cleaned,removed.changes,removed.additions,removed.removals);
+        require(!EpubArchive::entryPaths(cleaned).contains(added.resource),"Unused resource removal failed");
+
         auto navFirst=firstOriginal;navFirst.replace("<p id=\"formula\" class=\"formula\">H2O and NAD+</p>","<h1 id=\"formula\">H2O and NAD+</h1>");
         const auto secondPath=book.resources[1].archivePath;
         auto navSecond=EpubArchive::read(source,secondPath);navSecond.replace("<p id=\"target\">Second chapter</p>","<h2 id=\"target\">Second chapter</h2>");
         QHash<QString,QByteArray> navDocs{{entry,navFirst},{secondPath,navSecond}};
         const auto nav=BookStructure::navigation(book,[&](const QString &path){return navDocs.value(path);},true);
+        require(nav.value(entry).contains("bf-navigation-defaults")&&nav.value(entry).contains("#e7f2ff"),"Navigation defaults missing");
         require(nav.value(entry).contains("chapter2.xhtml#target")&&nav.value(secondPath).contains("chapter%201.xhtml#formula"),"Cross-chapter hierarchical navigation missing");
         for(auto it=nav.cbegin();it!=nav.cend();++it){EpubArchive::validateXhtml(it.value());navDocs[it.key()]=it.value();}
         const auto removedNav=BookStructure::navigation(book,[&](const QString &path){return navDocs.value(path);},false);
@@ -255,8 +273,9 @@ int main(int argc, char **argv) {
         require(eval(*page,R"JS((()=>{const t=document.getElementById('t');return BookForge.selectCells(t.rows[0].cells[2],t.rows[2].cells[2])})())JS").toBool(),"Cannot restore column selection");
         run(*page,"BookForge.command('table:alignBottom')");
         require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].style.verticalAlign==='bottom'&&r.cells[0].style.verticalAlign!=='bottom'))JS").toBool(),"Vertical alignment spilled outside selection");
+        require(eval(*page,R"JS((()=>{const style=document.createElementNS(document.body.namespaceURI,"style");style.textContent="td { text-align:left !important; vertical-align:top !important }";document.head.prepend(style);return true})())JS").toBool(),"Add cell CSS test");
         run(*page,"BookForge.command('table:alignCenter')");
-        require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].style.textAlign==='center'))JS").toBool(),"Horizontal cell alignment failed");
+        require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].style.textAlign==='center'&&getComputedStyle(r.cells[2]).textAlign==='center'))JS").toBool(),"Horizontal cell alignment failed");
         run(*page,"BookForge.command('table:cellColor','#112233')");
         require(eval(*page,R"JS(Array.from(document.getElementById('t').rows).every(r=>r.cells[2].style.backgroundColor==='rgb(17, 34, 51)' && r.cells[0].style.backgroundColor!=='rgb(17, 34, 51)' && r.cells[1].style.backgroundColor!=='rgb(17, 34, 51)'))JS").toBool(),"Column format spilled outside selected cells");
         // A second compatible table is inserted into the fixture DOM, then merged visually.
@@ -346,6 +365,15 @@ int main(int argc, char **argv) {
         require(eval(*page,"chooseBlocks('case-a','case-b');true").toBool(),"Could not select sentence case paragraphs");
         run(*page,"BookForge.command('textCase','sentence')");
         require(eval(*page,R"JS(document.getElementById('case-a').textContent==='Первый абзац. Тест'&&document.getElementById('case-b').textContent==='Второй абзац')JS").toBool(),"Sentence case did not capitalize each paragraph");
+        require(eval(*page,R"JS((()=>{const ns=document.body.namespaceURI,wrap=document.createElementNS(ns,'section');wrap.innerHTML='<ol xmlns="'+ns+'" start="4"><li>Four</li></ol><ul xmlns="'+ns+'"><li>Bullet</li></ul><ol xmlns="'+ns+'"><li id="next-number">Five</li></ol><h2 xmlns="'+ns+'" id="heading-a">One</h2><h3 xmlns="'+ns+'" id="heading-b">Two</h3><p xmlns="'+ns+'" id="styled"><span style="font-family:serif">Example</span></p>';document.body.appendChild(wrap);chooseBlocks("next-number","next-number");return true})())JS").toBool(),"Create list continuation fixture");
+        run(*page,"BookForge.command('continueNumbering')");
+        require(eval(*page,"document.getElementById('next-number').parentElement.start===5").toBool(),"Continuation numbering incorrect");
+        require(eval(*page,"chooseBlocks('heading-a','heading-b');true").toBool(),"Select headings for paragraph conversion");
+        run(*page,"BookForge.command('formatBlock','p')");
+        require(eval(*page,"document.getElementById('heading-a').localName==='p' && document.getElementById('heading-b').localName==='p'").toBool(),"Multi paragraph format failed");
+        require(eval(*page,"chooseBlocks('styled','styled');true").toBool(),"Select styled paragraph");
+        run(*page,"BookForge.command('inlineClass','')");
+        require(eval(*page,"!document.querySelector('#styled span[style]') && document.getElementById('styled').textContent==='Example'").toBool(),"Clear inline presentation failed");
         // Failed validation must not overwrite the already saved file.
         bool rejected = false;
         try { EpubArchive::save(source, target, {{entry,"<bad>"}}); }
