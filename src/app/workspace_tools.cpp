@@ -410,7 +410,7 @@ void MainWindow::applySearchSelection(){
         if(sourcePath_!=h.entry)return;
         const auto text=source_->toPlainText();const auto &m=h.match;
         if(text.mid(m.offset,m.length)!=m.matched){hasPendingSearch_=false;searchStatus_->setText(tr("Результат устарел. Повторите поиск."));return;}
-        sourceDock_->show();sourceDock_->raise();QTextCursor cursor(source_->document());cursor.setPosition(m.offset);cursor.setPosition(m.offset+m.length,QTextCursor::KeepAnchor);source_->setTextCursor(cursor);source_->ensureCursorVisible();source_->setFocus();hasPendingSearch_=false;
+        sourceDock_->show();sourceDock_->raise();QTextCursor cursor(source_->document());cursor.setPosition(m.offset);cursor.setPosition(m.offset+m.length,QTextCursor::KeepAnchor);source_->setTextCursor(cursor);source_->ensureCursorVisible();lastSourceTarget_=visualSourceTarget_;source_->setFocus();hasPendingSearch_=false;
     }else{
         if(!ready_||h.entry!=active_)return;hasPendingSearch_=false;
         const auto &m=h.match;const auto args=QJsonDocument(QJsonArray{m.segment,m.offset,m.length,m.matched}).toJson(QJsonDocument::Compact);

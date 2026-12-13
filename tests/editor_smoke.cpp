@@ -12,6 +12,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QDockWidget>
+#include <QDialog>
 #include <QPlainTextEdit>
 #include <QTextDocument>
 #include <QPushButton>
@@ -33,11 +34,12 @@
 #include <zip.h>
 
 #include <memory>
+#include <cstdio>
 #include <stdexcept>
 
 namespace {
 void require(bool ok, const char *message) {
-    if (!ok) throw std::runtime_error(message);
+    if (!ok) { std::fprintf(stderr,"TEST FAILURE: %s\n",message);std::fflush(stderr);throw std::runtime_error(message); }
 }
 QVariant eval(BookPage &page, const QString &js) {
     QEventLoop loop;
@@ -72,10 +74,10 @@ void run(BookPage &page, const QString &cmd) {
         throw std::runtime_error(response.value("error", "Editor command did not respond").toString().toStdString());
 }
 void waitFor(const std::function<bool()> &predicate,const char *message) {
-    QElapsedTimer time;time.start();
+    std::fprintf(stderr,"Waiting: %s\n",message);std::fflush(stderr);QElapsedTimer time;time.start();
     while(time.elapsed()<25000) {
         QCoreApplication::processEvents();
-        if(predicate())return;
+        if(predicate()){std::fprintf(stderr,"OK\n");std::fflush(stderr);return;}
         QThread::msleep(25);
     }
     require(false,message);
@@ -371,7 +373,8 @@ int main(int argc, char **argv) {
             scope->setCurrentIndex(1);pattern->setText("Second chapter");findAll->click();
             waitFor([&]{return results->count()==1;},"All-book search failed");
             scope->setCurrentIndex(0);
-            dock->show();
+            if(auto *searchWindow=window.findChild<QDialog*>("searchDialog"))searchWindow->hide();
+            window.activateWindow();dock->show();
             waitFor([&]{return code->toPlainText().contains("NAD+");},"Source dock did not show current XHTML");
             web->setFocus();
             require(eval(*workspacePage,"BookForge.jumpTo('cross')").toBool(),"Workspace selection for source sync failed");
@@ -382,10 +385,10 @@ int main(int argc, char **argv) {
             mode->setCurrentIndex(1);pattern->setText("NAD\\+");replacement->setText("NAD edited");findNext->click();
             waitFor([&]{return code->textCursor().selectedText()=="NAD+";},"Source regex selection failed");
             replaceOne->click();waitFor([&]{return code->toPlainText().contains("NAD edited");},"Source regex replacement failed");
-            auto newCode=code->toPlainText();newCode.replace("NAD+","NAD edited");
-            code->setPlainText(newCode);code->document()->setModified(true);
-
-            waitFor([&]{return eval(*workspacePage,"typeof BookForge!=='undefined' && document.body.textContent.includes('NAD edited')").toBool()&&!code->isReadOnly();},"Source edit did not update visual document");
+            waitFor([&]{return web->isEnabled()&&!code->isReadOnly()&&eval(*workspacePage,"typeof BookForge!=='undefined' && document.body.textContent.includes('NAD edited')").toBool();},"Source search replacement did not update visual document");
+            auto newCode=code->toPlainText();newCode.replace("NAD edited","NAD edited directly");
+            code->setPlainText(newCode);
+            waitFor([&]{return web->isEnabled()&&!code->isReadOnly()&&eval(*workspacePage,"typeof BookForge!=='undefined' && document.body.textContent.includes('NAD edited directly')").toBool();},"Automatic direct source edit did not update visual document");
             const auto validCode=code->toPlainText();code->setPlainText("<bad>");
             QThread::msleep(900);QCoreApplication::processEvents();QThread::msleep(100);QCoreApplication::processEvents();
             require(code->toPlainText()=="<bad>"&&eval(*workspacePage,"document.body.textContent.includes('NAD edited')").toBool(),"Invalid source replaced last valid visual chapter");
@@ -401,7 +404,7 @@ int main(int argc, char **argv) {
         qInfo("EPUB visual editing, workspace and preservation smoke test passed");
         return 0;
     } catch (const std::exception &e) {
-        qCritical("%s", e.what());
+        std::fprintf(stderr,"TEST EXCEPTION: %s\n",e.what());std::fflush(stderr);qCritical("%s", e.what());
         return 1;
     }
 }

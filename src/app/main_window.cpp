@@ -1015,11 +1015,11 @@ void MainWindow::syncSource(int revision,bool dirty) {
     if(!sourceDock_->isVisible()||sourceEditing_||sourcePending_||sourceRevision_==revision)return;
     sourceRevision_=revision;
     if(!dirty) {updateSourceFromDisk();highlightSourceTarget();return;}
-    sourcePending_=true;refreshUi();
+    sourcePending_=true;source_->setReadOnly(true);
     const auto token=generation_;
     page_->runJavaScript("BookForge.capture()",world,[guard=QPointer<MainWindow>(this),token](const QVariant &v){
         if(!guard||token!=guard->generation_)return;
-        auto *self=guard.data();self->sourcePending_=false;self->refreshUi();
+        auto *self=guard.data();self->sourcePending_=false;self->source_->setReadOnly(!self->sourceWritable_||self->busy_);
         if(self->busy_||self->sourceEditing_||!self->sourceDock_->isVisible()) {self->sourceRevision_=-1;return;}
         const auto result=v.toMap();
         if(!result.value("ok").toBool()){self->sourceRevision_=-1;return;}
