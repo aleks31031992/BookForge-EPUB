@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import argparse, json, os, re, shutil, subprocess, zipfile
+import argparse, json, os, posixpath, re, shutil, subprocess, zipfile
 from xml.etree import ElementTree as ET
 
 def diag(level, code, path, line, message):
@@ -12,6 +12,10 @@ def line_of(text, needle, start=0):
 
 def local_name(tag):
     return tag.rsplit("}", 1)[-1]
+
+def css_url(value):
+    match = re.search(r"url\(\s*["']?([^"')]+)", value, re.I)
+    return match.group(1) if match else None
 
 def internal(path):
     out = []
@@ -33,8 +37,12 @@ def internal(path):
                 except ET.ParseError as e:
                     out.append(diag("error", "BF010", name, getattr(e, "position", (1, 0))[0], f"XML parse error: {e}"))
                     continue
-                if re.search(r'<meta\b[^>]*\bname=["\']viewport["\'][^>]*content=["\'][^"\']*width\s*=\s*-', text, re.I):
-                    out.append(diag("warning", "BF021", name, line_of(text, "viewport"), "Viewport width is negative; review for device compatibility"))
+                for m in re.finditer(r"<meta\b[^>]*>", text, re.I):
+                    tag = m.group(0)
+                    if re.search(r"\bname\s*=\s*["']viewport["']", tag, re.I):
+                        content = re.search(r"\bcontent\s*=\s*["']([^"']*)["']", tag, re.I)
+                        if content and re.search(r"\bwidth\s*=\s*-\s*\d", content.group(1), re.I):
+                            out.append(diag("warning", "BF021", name, line_of(text, tag), "Viewport width is negative; review for device compatibility"))
                 search_from = 0
                 for parent in root.iter():
                     if local_name(parent.tag) != "p":
@@ -45,10 +53,25 @@ def internal(path):
                             start = search_from + (match.start() if match else 0)
                             out.append(diag("error", "BF022", name, line_of(text, "<p", start), "ul is a direct child of p, which is invalid XHTML content model"))
                             search_from = max(start + 1, search_from)
-                for m in re.finditer(r"<font-face\b[^>]*>", text, re.I):
-                    tag = m.group(0)
-                    if "font-family" not in tag or "src" not in tag:
-                        out.append(diag("warning", "BF023", name, line_of(text, tag), "font-face declaration lacks font-family or src"))
+            for name in sorted(names):
+                if not name.lower().endswith(".css"):
+                    continue
+                text = z.read(name).decode("utf-8", "replace")
+                for m in re.finditer(r"@font-face\s*\{([^}]*)\}", text, re.I | re.S):
+                    block = m.group(1)
+                    family = re.search(r"font-family\s*:\s*([^;]+)", block, re.I)
+                    source = re.search(r"src\s*:\s*([^;]+)", block, re.I)
+                    line = line_of(text, "@font-face", m.start())
+                    if not family or not family.group(1).strip().strip("'\""):
+                        out.append(diag("warning", "BF023", name, line, "font-face declaration has an empty font-family"))
+                    if not source:
+                        out.append(diag("warning", "BF024", name, line, "font-face declaration has no src"))
+                    else:
+                        ref = css_url(source.group(1))
+                        if ref and not ref.startswith(("http:", "https:", "data:")):
+                            target = posixpath.normpath(posixpath.join(posixpath.dirname(name), ref))
+                            if target not in names:
+                                out.append(diag("warning", "BF025", name, line, f"font-face src references missing EPUB member {target}"))
             try:
                 ET.fromstring(z.read("META-INF/container.xml"))
             except (KeyError, ET.ParseError) as e:
