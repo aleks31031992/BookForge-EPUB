@@ -6,6 +6,7 @@
 #include <QTabBar>
 #include <QTableWidget>
 #include <QDir>
+#include <QDomDocument>
 
 #include <QApplication>
 #include <QEventLoop>
@@ -198,13 +199,53 @@ int main(int argc, char **argv) {
         require(!EpubArchive::entryPaths(cleaned).contains(added.resource),"Unused resource removal failed");
 
         auto navFirst=firstOriginal;navFirst.replace("<p id=\"formula\" class=\"formula\">H2O and NAD+</p>","<h1 id=\"formula\">H2O and NAD+</h1>");
+        // Existing linked CSS and author-created lists must not be mistaken for generated navigation.
+        navFirst.replace("</section>", "<ul id=\"ordinary-list\"><li>Existing list item</li></ul></section>");
         const auto secondPath=book.resources[1].archivePath;
         auto navSecond=EpubArchive::read(source,secondPath);navSecond.replace("<p id=\"target\">Second chapter</p>","<h2 id=\"target\">Second chapter</h2>");
         QHash<QString,QByteArray> navDocs{{entry,navFirst},{secondPath,navSecond}};
         const auto nav=BookStructure::navigation(book,[&](const QString &path){return navDocs.value(path);},true);
         require(nav.value(entry).contains("bf-navigation-defaults")&&nav.value(entry).contains("#e7f2ff"),"Navigation defaults missing");
         require(nav.value(entry).contains("chapter2.xhtml#target")&&nav.value(secondPath).contains("chapter%201.xhtml#formula"),"Cross-chapter hierarchical navigation missing");
-        require(!nav.value(entry).contains("<ul")&&!nav.value(entry).contains("<li"),"Generated navigation should consist of real paragraphs");
+        // Scope the assertion to actual generated XHTML nodes. A byte search for
+        // "<li" also matches "<link" and legitimate lists elsewhere in the chapter.
+        const QString xhtmlNamespace="http://www.w3.org/1999/xhtml";
+        for(const auto &path : {entry,secondPath}){
+            QDomDocument document;
+            require(bool(document.setContent(nav.value(path),QDomDocument::ParseOption::UseNamespaceProcessing)),
+                    "Generated navigation document is not valid XML");
+            const auto blocks=document.elementsByTagNameNS(xhtmlNamespace,"div");
+            int generated=0;
+            for(int i=0;i<blocks.size();++i){
+                const auto block=blocks.at(i).toElement();
+                if(block.attribute("data-bf-navigation")!="1")continue;
+                ++generated;
+                int paragraphs=0;
+                for(auto p=block.firstChildElement();!p.isNull();p=p.nextSiblingElement()){
+                    require(p.namespaceURI()==xhtmlNamespace&&p.localName()=="p",
+                            "Generated navigation should consist of real paragraphs");
+                    require(p.elementsByTagNameNS(xhtmlNamespace,"ul").isEmpty()&&
+                            p.elementsByTagNameNS(xhtmlNamespace,"li").isEmpty(),
+                            "Generated navigation must not contain list elements");
+                    const auto a=p.firstChildElement();
+                    require(a.namespaceURI()==xhtmlNamespace&&a.localName()=="a"&&
+                            !a.attribute("href").isEmpty()&&a.nextSiblingElement().isNull(),
+                            "Navigation paragraph should contain one real link");
+                    ++paragraphs;
+                }
+                require(paragraphs>0,"Generated navigation block is empty");
+            }
+            require(generated==(path==entry?2:1),"Expected hierarchy navigation blocks missing");
+            if(path==entry){
+                const auto sheets=document.elementsByTagNameNS(xhtmlNamespace,"link");
+                require(sheets.size()==1&&sheets.at(0).toElement().attribute("href")=="../styles/style.css",
+                        "Navigation generation damaged the original stylesheet link");
+                const auto lists=document.elementsByTagNameNS(xhtmlNamespace,"ul");
+                require(lists.size()==1&&lists.at(0).toElement().attribute("id")=="ordinary-list"&&
+                        lists.at(0).toElement().text()=="Existing list item",
+                        "Navigation generation damaged an existing author list");
+            }
+        }
         for(auto it=nav.cbegin();it!=nav.cend();++it){EpubArchive::validateXhtml(it.value());navDocs[it.key()]=it.value();}
         const auto removedNav=BookStructure::navigation(book,[&](const QString &path){return navDocs.value(path);},false);
         require(!removedNav.value(entry).contains("data-bf-navigation")&&!removedNav.value(secondPath).contains("data-bf-navigation"),"Generated navigation not removed");
