@@ -227,6 +227,7 @@ void EpubArchive::save(const QString &source, const QString &destination,
     if (sourceName == QFileInfo(destination).absoluteFilePath())
         throw std::runtime_error("Destination must not be the private source snapshot");
     auto original = openZip(source, ZIP_RDONLY);
+    QHash<QString, QByteArray> normalizedChanges = changes;
     if (!changes.isEmpty() && zip_name_locate(original.get(), "META-INF/signatures.xml", 0) >= 0)
         throw std::runtime_error("Editing signed EPUBs is not supported");
     // libzip updates a private copy; it never writes to the opened book.
@@ -237,7 +238,6 @@ void EpubArchive::save(const QString &source, const QString &destination,
     if (!changes.isEmpty()) {
         const auto book = inspect(source);
         auto archive = openZip(staging, 0);
-        QHash<QString, QByteArray> normalizedChanges = changes;
         for (auto it = normalizedChanges.begin(); it != normalizedChanges.end(); ++it) {
             if (it.key().endsWith(".xhtml", Qt::CaseInsensitive) || it.key().endsWith(".html", Qt::CaseInsensitive))
                 it.value() = normalizeExportXhtml(it.value());
