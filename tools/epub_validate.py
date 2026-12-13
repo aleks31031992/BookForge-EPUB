@@ -40,7 +40,7 @@ def internal(path):
                 for m in re.finditer(r"<meta\b[^>]*>", text, re.I):
                     tag = m.group(0)
                     if re.search(r"""name\s*=\s*["']viewport["']""", tag, re.I):
-                        content = re.search(r"\bcontent\s*=\s*["']([^"']*)["']", tag, re.I)
+                        content = re.search(r"""content\s*=\s*["']([^"']*)["']""", tag, re.I)
                         if content and re.search(r"\bwidth\s*=\s*-\s*\d", content.group(1), re.I):
                             out.append(diag("warning", "BF021", name, line_of(text, tag), "Viewport width is negative; review for device compatibility"))
                 search_from = 0
