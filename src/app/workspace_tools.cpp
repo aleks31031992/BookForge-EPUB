@@ -6,6 +6,7 @@
 #include <QTimer>
 #include <QFile>
 #include <QFileDialog>
+#include <QInputDialog>
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QCheckBox>
@@ -126,6 +127,21 @@ void MainWindow::buildWorkspaceTools(QMenu *file,QMenu *edit,QMenu *view,QToolBa
     button(tr("Стиль абзаца"),"blockClass",blockStyleClass_);button(tr("Стиль текста"),"inlineClass",inlineStyleClass_);
     auto *clearBlock=new QPushButton(tr("Сброс абзаца"),textStyleBar_);textStyleBar_->addWidget(clearBlock);connect(clearBlock,&QPushButton::clicked,this,[this]{command("blockClass",QString());});
     auto *clearInline=new QPushButton(tr("Сброс текста"),textStyleBar_);textStyleBar_->addWidget(clearInline);connect(clearInline,&QPushButton::clicked,this,[this]{command("inlineClass",QString());});
+    auto *local=new QPushButton(tr("Локальный CSS…"),textStyleBar_);textStyleBar_->addWidget(local);
+    connect(local,&QPushButton::clicked,this,[this]{
+        if(!ready_||busy_||sourceEditing_)return;
+        page_->runJavaScript("BookForge.state().styleInfo",world,[g=QPointer<MainWindow>(this)](const QVariant &v){
+            if(!g)return;const auto info=v.toMap();QDialog dlg(g.data());dlg.setWindowTitle(g->tr("Локальные свойства элемента"));auto *form=new QFormLayout(&dlg);
+            auto *block=new QLineEdit(info.value("blockStyle").toString(),&dlg);auto *in=new QLineEdit(info.value("inlineStyle").toString(),&dlg);
+            form->addRow(g->tr("CSS абзаца"),block);form->addRow(g->tr("CSS текста"),in);
+            auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dlg);form->addRow(buttons);connect(buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+            if(dlg.exec()!=QDialog::Accepted)return;
+            const bool b=block->text()!=info.value("blockStyle").toString(),i=in->text()!=info.value("inlineStyle").toString();
+            if(b&&i){const auto a=QJsonDocument(QJsonArray{block->text(),in->text()}).toJson(QJsonDocument::Compact);
+                g->page_->runJavaScript("((a)=>{BookForge.command('localStyle',{inline:false,css:a[0]});return BookForge.command('localStyle',{inline:true,css:a[1]});})("+QString::fromUtf8(a)+")",world);
+            }else if(b||i)g->command("localStyle",QVariantMap{{"inline",i},{"css",i?in->text():block->text()}});
+        });
+    });
     textStyleBar_->hide();
     searchDialog_=new QDialog(this,Qt::Tool);searchDialog_->setWindowTitle(tr("Поиск и замена"));searchDialog_->setObjectName("searchDialog");searchDialog_->resize(700,395);
     auto *panel=searchDialog_;auto *layout=new QVBoxLayout(panel);layout->setContentsMargins(8,6,8,6);

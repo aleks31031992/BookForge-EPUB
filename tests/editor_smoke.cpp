@@ -333,6 +333,16 @@ int main(int argc, char **argv) {
         require(EpubArchive::read(target,book.resources[1].archivePath)==untouched,"Undo viewport test unexpectedly edited the archive");
         load(*page, entry);
         require(eval(*page, "document.querySelector('#formula sub').textContent").toString() == "2", "Saved edit did not render");
+        require(eval(*page,editor).toBool(),"Regression editor initialization failed");
+        require(eval(*page,R"JS((()=>{const ns=document.body.namespaceURI,wrap=document.createElementNS(ns,'section');
+            wrap.innerHTML='<p xmlns="'+ns+'" id="bullet-a"><span>- </span>первый</p><p xmlns="'+ns+'" id="bullet-b">− второй</p><p xmlns="'+ns+'" id="case-a">ПЕРВЫЙ АБЗАЦ. ТЕСТ</p><p xmlns="'+ns+'" id="case-b">ВТОРОЙ АБЗАЦ</p>';
+            document.body.appendChild(wrap);globalThis.chooseBlocks=(a,b)=>{const r=document.createRange(),first=document.getElementById(a),last=document.getElementById(b);r.setStart(first,0);r.setEnd(last,last.childNodes.length);getSelection().removeAllRanges();getSelection().addRange(r);document.dispatchEvent(new Event("selectionchange"));};
+            chooseBlocks("bullet-a","bullet-b");return true})())JS").toBool(),"Could not prepare list regression");
+        run(*page,"BookForge.command('listMarker','square')");
+        require(eval(*page,R"JS((()=>{const p=document.getElementById('case-a').parentElement;return Array.from(p.querySelectorAll('ul li'),e=>e.textContent.trim()).join('|')==='первый|второй'})())JS").toBool(),"Typed bullet prefixes were not removed");
+        require(eval(*page,"chooseBlocks('case-a','case-b');true").toBool(),"Could not select sentence case paragraphs");
+        run(*page,"BookForge.command('textCase','sentence')");
+        require(eval(*page,R"JS(document.getElementById('case-a').textContent==='Первый абзац. Тест'&&document.getElementById('case-b').textContent==='Второй абзац')JS").toBool(),"Sentence case did not capitalize each paragraph");
         // Failed validation must not overwrite the already saved file.
         bool rejected = false;
         try { EpubArchive::save(source, target, {{entry,"<bad>"}}); }
@@ -376,6 +386,11 @@ int main(int argc, char **argv) {
             code->setPlainText(newCode);code->document()->setModified(true);
 
             waitFor([&]{return eval(*workspacePage,"typeof BookForge!=='undefined' && document.body.textContent.includes('NAD edited')").toBool()&&!code->isReadOnly();},"Source edit did not update visual document");
+            const auto validCode=code->toPlainText();code->setPlainText("<bad>");
+            QThread::msleep(900);QCoreApplication::processEvents();QThread::msleep(100);QCoreApplication::processEvents();
+            require(code->toPlainText()=="<bad>"&&eval(*workspacePage,"document.body.textContent.includes('NAD edited')").toBool(),"Invalid source replaced last valid visual chapter");
+            code->setPlainText(validCode);
+            waitFor([&]{return web->isEnabled()&&!code->isReadOnly()&&eval(*workspacePage,"typeof BookForge!=='undefined'&&document.body.textContent.includes('NAD edited')").toBool();},"Corrected source did not recover");
             require(eval(*workspacePage,R"JS((()=>{const a=document.querySelector('#anchor a');getSelection().collapse(a.firstChild,0);a.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,buttons:1}));a.dispatchEvent(new MouseEvent('click',{bubbles:true,button:0}));return true})())JS").toBool(),"Unable to click link");
             waitFor([&]{return workspacePage->url().path().endsWith("chapter2.xhtml")&&eval(*workspacePage,"typeof BookForge!=='undefined' && !!document.getElementById('target')").toBool();},"Internal chapter link did not navigate");
             auto *back=window.findChild<QAction*>("backLink");

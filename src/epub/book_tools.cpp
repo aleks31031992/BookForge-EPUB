@@ -3,6 +3,8 @@
 #include <QSet>
 #include <QStringDecoder>
 #include <QXmlStreamReader>
+#include <QXmlStreamWriter>
+#include <QMap>
 #include <algorithm>
 #include <stdexcept>
 
@@ -67,7 +69,7 @@ void validateRequired(QDomDocument &doc){
     if(!required.isEmpty()||unique.isEmpty()||!uniqueFound)fail("EPUB requires a title, language and valid unique identifier");
 }
 QByteArray serialize(QDomDocument &doc) {
-    return encodeText(doc.toString(-1),true);
+    return compactNamespaces(encodeText(doc.toString(-1),true));
 }
 // Record direct metadata element ranges in the existing character stream.
 struct XmlRange {int start=-1,openEnd=-1,closeStart=-1,end=-1;QString name;};
@@ -225,6 +227,35 @@ QString ruleText(const QString &selector,const QList<CssProperty> &properties){
     }
     return out+"}";
 }
+}
+QByteArray compactNamespaces(const QByteArray &raw){
+    QXmlStreamReader reader(raw);QByteArray output;QXmlStreamWriter writer(&output);
+    QList<QMap<QString,QString>> scopes{{}};
+    while(!reader.atEnd()){
+        switch(reader.readNext()){
+        case QXmlStreamReader::StartDocument: writer.writeStartDocument();break;
+        case QXmlStreamReader::EndDocument:writer.writeEndDocument();break;
+        case QXmlStreamReader::StartElement:{
+            writer.writeStartElement(reader.qualifiedName().toString());
+            auto scope=scopes.last();
+            for(const auto &ns:reader.namespaceDeclarations()){
+                auto prefix=ns.prefix().toString(),uri=ns.namespaceUri().toString();
+                if(scope.value(prefix)!=uri){if(prefix.isEmpty())writer.writeDefaultNamespace(uri);else writer.writeNamespace(uri,prefix);scope[prefix]=uri;}
+            }
+            scopes.append(scope);
+            for(const auto &a:reader.attributes())writer.writeAttribute(a.qualifiedName().toString(),a.value().toString());
+            break;}
+        case QXmlStreamReader::EndElement:writer.writeEndElement();scopes.removeLast();break;
+        case QXmlStreamReader::Characters:if(reader.isCDATA())writer.writeCDATA(reader.text().toString());else writer.writeCharacters(reader.text().toString());break;
+        case QXmlStreamReader::Comment:writer.writeComment(reader.text().toString());break;
+        case QXmlStreamReader::ProcessingInstruction:writer.writeProcessingInstruction(reader.processingInstructionTarget().toString(),reader.processingInstructionData().toString());break;
+        case QXmlStreamReader::DTD:writer.writeDTD(reader.text().toString());break;
+        case QXmlStreamReader::EntityReference:writer.writeEntityReference(reader.name().toString());break;
+        default:break;
+        }
+    }
+    if(reader.hasError()||writer.hasError())return raw;
+    return output;
 }
 QList<MetadataField> metadata(const QByteArray &opf){
     auto doc=parse(opf);auto meta=metadataElement(doc);QList<MetadataField> out;

@@ -18,6 +18,7 @@ QList<MetadataField> metadata(const QByteArray &opf);
 QByteArray editMetadata(const QByteArray &opf, const QList<MetadataField> &fields);
 void validateMetadataChange(const QByteArray &original, const QByteArray &edited);
 
+QByteArray compactNamespaces(const QByteArray &raw);
 QString decodeText(const QByteArray &data);
 QByteArray encodeText(QString text, bool xhtml);
 struct Match {

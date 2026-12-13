@@ -24,36 +24,7 @@ QDomDocument parse(const QByteArray &bytes){
     if(!doc.setContent(bytes,options))fail("Cannot parse XML resource; structural edit aborted");
     return doc;
 }
-QByteArray xml(QDomDocument doc){
-    const auto raw=BookTools::encodeText(doc.toString(-1),true);
-    QXmlStreamReader reader(raw);QByteArray output;QXmlStreamWriter writer(&output);
-    QList<QMap<QString,QString>> scopes{{}};
-    while(!reader.atEnd()){
-        switch(reader.readNext()){
-        case QXmlStreamReader::StartDocument: writer.writeStartDocument();break;
-        case QXmlStreamReader::EndDocument:writer.writeEndDocument();break;
-        case QXmlStreamReader::StartElement:{
-            writer.writeStartElement(reader.qualifiedName().toString());
-            auto scope=scopes.last();
-            for(const auto &ns:reader.namespaceDeclarations()){
-                auto prefix=ns.prefix().toString(),uri=ns.namespaceUri().toString();
-                if(scope.value(prefix)!=uri){if(prefix.isEmpty())writer.writeDefaultNamespace(uri);else writer.writeNamespace(uri,prefix);scope[prefix]=uri;}
-            }
-            scopes.append(scope);
-            for(const auto &a:reader.attributes())writer.writeAttribute(a.qualifiedName().toString(),a.value().toString());
-            break;}
-        case QXmlStreamReader::EndElement:writer.writeEndElement();scopes.removeLast();break;
-        case QXmlStreamReader::Characters:if(reader.isCDATA())writer.writeCDATA(reader.text().toString());else writer.writeCharacters(reader.text().toString());break;
-        case QXmlStreamReader::Comment:writer.writeComment(reader.text().toString());break;
-        case QXmlStreamReader::ProcessingInstruction:writer.writeProcessingInstruction(reader.processingInstructionTarget().toString(),reader.processingInstructionData().toString());break;
-        case QXmlStreamReader::DTD:writer.writeDTD(reader.text().toString());break;
-        case QXmlStreamReader::EntityReference:writer.writeEntityReference(reader.name().toString());break;
-        default:break;
-        }
-    }
-    if(reader.hasError()||writer.hasError())return raw;
-    return output;
-}
+QByteArray xml(QDomDocument doc){return BookTools::compactNamespaces(BookTools::encodeText(doc.toString(-1),true));}
 QDomElement child(QDomElement parent,const QString &name){
     for(auto e=parent.firstChildElement();!e.isNull();e=e.nextSiblingElement())if(e.localName()==name)return e;
     return {};
@@ -252,6 +223,13 @@ Edit globalStyles(const QString &snapshot,const QString &entry){
         for(const auto &selector:QStringList{"body","p","h1","h2","h3","h4","h5","h6","blockquote","li","a","img","figcaption","caption","table","td","th",".bf-image-caption",".bf-table-title",".bf-navigation"})css+=selector.toUtf8()+" {\n}\n";
         edit.additions.insert(path,css);
     }
+    if(!edit.additions.contains(path)){
+        auto css=BookTools::decodeText(EpubArchive::read(snapshot,path));const auto previous=css;
+        auto rules=BookTools::cssRules(css);QSet<QString> selectors;for(const auto &r:rules)selectors.insert(r.selector.trimmed());
+        for(const auto &selector:QStringList{"caption","figcaption","table","td","th","a",".bf-image-caption",".bf-table-title",".bf-navigation"})
+            if(!selectors.contains(selector))css=BookTools::newCssRule(css,selector,{});
+        if(css!=previous)edit.changes[path]=BookTools::encodeText(css,false);
+    }
     edit.resource=path;
     for(const auto &r:book.resources)if(r.editable()){
         auto doc=parse(EpubArchive::read(snapshot,r.archivePath));rejectBase(doc);auto head=child(doc.documentElement(),"head");if(head.isNull())fail("XHTML head missing");
@@ -270,7 +248,7 @@ Edit globalStyles(const QString &snapshot,const QString &entry){
 }
 Edit globalRule(const QString &snapshot,const QString &entry,const QString &from,const QString &selector,QList<BookTools::CssProperty> props,bool remove){
     auto edit=globalStyles(snapshot,entry);const auto book=EpubArchive::inspect(snapshot);
-    auto text=BookTools::decodeText(edit.additions.contains(edit.resource)?edit.additions.value(edit.resource):EpubArchive::read(snapshot,edit.resource));
+    auto text=BookTools::decodeText(edit.additions.contains(edit.resource)?edit.additions.value(edit.resource):edit.changes.contains(edit.resource)?edit.changes.value(edit.resource):EpubArchive::read(snapshot,edit.resource));
     for(auto &p:props){
         if(from!=edit.resource&&p.value.contains("url(",Qt::CaseInsensitive))fail("Для общего правила с url() укажите путь относительно общей таблицы CSS");
         if(p.name!="/* */"&&!p.value.contains("!important",Qt::CaseInsensitive))p.value+=" !important";

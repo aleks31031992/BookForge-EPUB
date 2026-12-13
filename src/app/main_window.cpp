@@ -902,6 +902,13 @@ void MainWindow::buildSourceDock() {
     editSource_->hide();applySource_->hide();controls->addWidget(cancelSource_);cancelSource_->hide();
     controls->addStretch();
     layout->addLayout(controls);
+    formatSource_=new QPushButton(tr("Форматировать XHTML"),panel);formatSource_->setObjectName("formatSource");
+    fullSource_=new QPushButton(tr("Код на весь экран"),panel);
+    connect(formatSource_,&QPushButton::clicked,this,&MainWindow::formatSource);
+    connect(fullSource_,&QPushButton::clicked,this,[this]{
+        if(sourceDock_->isFloating()&&sourceDock_->isMaximized()){sourceDock_->showNormal();sourceDock_->setFloating(false);fullSource_->setText(tr("Код на весь экран"));}
+        else{sourceDock_->setFloating(true);sourceDock_->showMaximized();fullSource_->setText(tr("Вернуть разделённый вид"));}
+    });
     auto *sourceViewControls=new QHBoxLayout;sourceViewControls->addWidget(formatSource_);sourceViewControls->addWidget(fullSource_);sourceViewControls->addStretch();layout->addLayout(sourceViewControls);
     sourceStatus_=new QLabel(tr("Выберите текстовый ресурс."),panel);sourceStatus_->setWordWrap(true);
     sourceStatus_->setTextFormat(Qt::PlainText);
@@ -918,7 +925,7 @@ void MainWindow::buildSourceDock() {
     connect(sourceTimer_,&QTimer::timeout,this,[this]{endSourceEdit(true,true);});
     connect(source_,&QPlainTextEdit::textChanged,this,[this]{
         if(busy_||!sourceWritable_)return;
-        sourceEditing_=true;source_->document()->setModified(true);
+        sourceEditing_=true;source_->document()->setModified(true);sourceDock_->setFeatures(QDockWidget::DockWidgetMovable|QDockWidget::DockWidgetFloatable);
         sourceStatus_->setText(tr("Проверка и обновление XHTML…"));sourceTimer_->start();refreshUi();
     });
     connect(qApp,&QApplication::focusChanged,this,[this](QWidget *,QWidget *now){
@@ -1078,7 +1085,7 @@ void MainWindow::endSourceEdit(bool apply,bool automatic) {
         resetSearch();refreshStyles();loadResource(currentItem_);
         if(!loading_&&sourceRestoreFocus_){sourceRestoreFocus_=false;source_->setFocus();}
     }
-    else {updateSourceFromDisk();setBusy(false);if(ready_)view_->setFocus();}
+    else {updateSourceFromDisk();sourceRevision_=-1;setBusy(false);if(ready_){view_->setFocus();pollState();}}
 }
 
 void MainWindow::showSettings() {

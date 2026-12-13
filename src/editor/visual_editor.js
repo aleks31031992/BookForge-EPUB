@@ -870,17 +870,19 @@
     function joinBlocks(first,second){
         if(!first||!second||first.parentNode!==second.parentNode)return false;
         if(!/^(p|h[1-6])$/.test(first.localName)||!/^(p|h[1-6])$/.test(second.localName))return false;
-        if(second.id){const anchor=$("span");anchor.id=second.id;first.appendChild(anchor);}
-        for(const n of Array.from(second.querySelectorAll("span,font,a"))){
-            for(const prop of ["font","font-family","font-size","font-weight","font-style","line-height","text-transform","letter-spacing"])n.style?.removeProperty(prop);
-            if(!n.getAttribute("style"))n.removeAttribute("style");
-            n.removeAttribute("class");if(n.localName==="font")unwrap(n);
-        }
         if(first.lastChild?.localName==="br")first.lastChild.remove();
-        const offset=first.childNodes.length;
-        while(second.firstChild)first.appendChild(second.firstChild);
+        // Importers frequently put the first paragraph's font on its final span,
+        // rather than the paragraph itself. Inherit that typography as well.
+        let target=first,last=first.lastElementChild;
+        if(last===first.lastChild&&last?.matches("span,font")&&!last.querySelector("a")&&(last.hasAttribute("style")||last.hasAttribute("class")||last.localName==="font"))target=last;
+        const offset=target.childNodes.length;
+        if(second.id){const anchor=$("span");anchor.id=second.id;target.appendChild(anchor);}
+        for(const n of Array.from(second.querySelectorAll("span,font,a"))){
+            n.removeAttribute("style");n.removeAttribute("class");n.removeAttribute("data-bf-style");if(n.localName==="font")unwrap(n);
+        }
+        while(second.firstChild)target.appendChild(second.firstChild);
         second.remove();
-        const r=document.createRange();r.setStart(first,offset);r.collapse(true);selectRange(r);
+        const r=document.createRange();r.setStart(target,offset);r.collapse(true);selectRange(r);
         return true;
     }
     function joinAtCaret(back){
@@ -930,7 +932,17 @@
         if(!inline){for(const b of selectedBlocks()){if(value)b.setAttribute("class",value);else b.removeAttribute("class");b.removeAttribute("style");}return;}
         const r=wordRange();if(!r)return;
         if(!value){const e=elementAtCaret()?.closest("span,a,font");if(e){e.removeAttribute("class");e.removeAttribute("style");e.removeAttribute("data-bf-style");}return;}
-        for(const p of selectedTextParts(r)){const q=document.createRange();q.setStart(p.n,p.start);q.setEnd(p.n,p.end);const span=$("span");span.setAttribute("class",value);span.setAttribute("data-bf-style","1");q.surroundContents(span);}
+        const spans=[];for(const p of selectedTextParts(r)){const q=document.createRange();q.setStart(p.n,p.start);q.setEnd(p.n,p.end);const span=$("span");span.setAttribute("class",value);span.setAttribute("data-bf-style","1");q.surroundContents(span);spans.push(span);}
+        if(spans.length){const q=document.createRange();q.setStartBefore(spans[0]);q.setEndAfter(spans.at(-1));selectRange(q);}
+    }
+    function localStyle(value){
+        const inline=Boolean(value.inline),css=String(value.css||"").trim();
+        const probe=$("span");probe.style.cssText=css;
+        if(css&&!probe.style.length)throw new Error("Некорректные свойства CSS.");
+        if(!inline){for(const b of selectedBlocks()){if(css)b.setAttribute("style",css);else b.removeAttribute("style");}return;}
+        const e=elementAtCaret()?.closest("span,a,font");if(e){if(css)e.setAttribute("style",css);else e.removeAttribute("style");return;}
+        const r=wordRange();if(!r||r.collapsed)return;
+        for(const p of selectedTextParts(r)){const q=document.createRange();q.setStart(p.n,p.start);q.setEnd(p.n,p.end);const span=$("span");if(css)span.setAttribute("style",css);q.surroundContents(span);}
     }
     function compactNamespaces(root){
         const NS="http://www.w3.org/2000/xmlns/";
@@ -1174,6 +1186,7 @@
             else if(name==="fontSizeCss")cssFontSize(String(value));
             else if(name==="fontName")applyTextProperty("font-family",String(value));
             else if(name==="blockClass")styleClass(false,value);
+            else if(name==="localStyle")localStyle(value);
             else if(name==="inlineClass")styleClass(true,value);
             else if(name==="repairParagraphs"){const count=repairParagraphs();flush();return {ok:true,count};}
             else if(name==="insertImage")insertImage(value);
